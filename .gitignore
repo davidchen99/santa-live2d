@@ -1,0 +1,8 @@
+# Exclude original personal photo
+970dee003baeb66714294a94c0eb6bb8.jpg
+
+# OS / Editor files
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
