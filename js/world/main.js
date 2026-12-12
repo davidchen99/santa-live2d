@@ -10,6 +10,9 @@ import { HandmadeSanta3D } from './santa3d.js';
 import { ChristmasMarketScene, LANDMARKS } from './market-scene.js';
 import { MarketWalkController } from './controls.js';
 
+import { MiniatureLens } from './lens.js';
+import { TOUR_SECONDS } from './cinema.js';
+
 const CHRISTMAS_BLESSINGS = [
   {
     title: '暖绒平安礼盒',
@@ -54,6 +57,8 @@ async function init() {
   const santaQuickActions = document.getElementById('santa-quick-actions');
   const hotspotActionBtn = document.getElementById('hotspot-action-btn');
 
+  const tourBtn = document.getElementById('tour-btn');
+  const progress = document.getElementById('tour-progress');
   const musicBtn = document.getElementById('music-btn');
   const snowBtn = document.getElementById('snow-btn');
   const photoBtn = document.getElementById('photo-btn');
@@ -99,7 +104,14 @@ async function init() {
     preserveDrawingBuffer: true, // Enables crisp one-click Polaroid snapshot!
   });
   const isMobile = window.innerWidth < 768;
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, isMobile ? 1.5 : 2));
+  const lens = new MiniatureLens(renderer);
+  const pixelLimit = () =>
+    Math.min(
+      window.devicePixelRatio || 1,
+      window.innerWidth < 768 ? 1.5 : 1.7,
+      Math.sqrt(2200000 / (innerWidth * innerHeight))
+    );
+  renderer.setPixelRatio(pixelLimit());
   renderer.setSize(window.innerWidth, window.innerHeight);
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -108,12 +120,7 @@ async function init() {
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
   const scene = new THREE.Scene();
-  const camera = new THREE.PerspectiveCamera(
-    isMobile ? 64 : 56,
-    window.innerWidth / window.innerHeight,
-    0.1,
-    90
-  );
+  const camera = new THREE.PerspectiveCamera(isMobile ? 68 : 56, window.innerWidth / window.innerHeight, 0.1, 90);
 
   // 2. Build Real-Photo Knit & Diorama Textures
   const [santaTextures, dioramaTextures] = await Promise.all([
@@ -167,6 +174,15 @@ async function init() {
 
   // 5. Desktop + Mobile First-Person Walk Controller
   const controller = new MarketWalkController(camera, canvas, market, {
+    onTourChange: (active) => {
+      document.body.classList.toggle('touring', active);
+      tourBtn.textContent = active ? 'Ⅱ  退出巡游' : '🎬 电影巡游';
+      tourBtn.setAttribute('aria-pressed', String(active));
+      toastEl.classList.remove('show');
+      landmarkBtns.forEach((btn) => btn.classList.remove('active'));
+      progress.style.transform = 'scaleX(0)';
+    },
+    onWalk: () => landmarkBtns.forEach((btn) => btn.classList.remove('active')),
     onObjectClick: (id) => {
       triggerHotspot(id);
     },
@@ -174,6 +190,18 @@ async function init() {
       audio.playFootstep();
     },
   });
+
+  tourBtn.addEventListener('click', () => {
+    if (!controller.stopTour()) controller.startTour();
+    tourBtn.blur();
+  });
+  window.addEventListener(
+    'pointerdown',
+    (e) => {
+      if (e.target !== canvas && !tourBtn.contains(e.target)) controller.stopTour();
+    },
+    true
+  );
 
   // 6. Mobile Virtual Thumbstick Wiring
   const joyZone = document.getElementById('joystick-zone');
@@ -224,7 +252,8 @@ async function init() {
       const lm = LANDMARKS[key];
       if (!lm) return;
       landmarkBtns.forEach((b) => b.classList.toggle('active', b === btn));
-      controller.flyTo(lm.pos, lm.lookAt, 0.9, key === 'aerial');
+      toastEl.classList.remove('show');
+      controller.selectView(key);
       audio.playPat();
     });
   });
@@ -257,7 +286,8 @@ async function init() {
   musicBtn.addEventListener('click', () => {
     const on = audio.toggleMusic();
     musicBtn.classList.toggle('active', on);
-    musicBtn.textContent = on ? '🎵 八音盒 开' : '🔇 八音盒 关';
+    musicBtn.textContent = on ? '♫ 播放中' : '♫ 八音盒';
+    musicBtn.setAttribute('aria-pressed', String(on));
     showToast(on ? '🎵 已开启冬日圣诞八音盒轻音乐' : '🔇 已关闭背景音乐');
   });
 
@@ -266,13 +296,13 @@ async function init() {
     snowOn = !snowOn;
     market.setSnowVisible(snowOn);
     snowBtn.classList.toggle('active', snowOn);
-    snowBtn.textContent = snowOn ? '❄️ 飘雪' : '❄️ 已停';
+    snowBtn.textContent = snowOn ? '❄ 飘雪' : '❄ 已停';
   });
 
   // Polaroid Postcard Camera Capture!
   photoBtn.addEventListener('click', () => {
     audio.playShutter();
-    renderer.render(scene, camera);
+    lens.render(scene, camera, controller);
 
     const src = canvas;
     const out = document.createElement('canvas');
@@ -339,28 +369,69 @@ async function init() {
   // Resize handler
   window.addEventListener('resize', () => {
     const mobile = window.innerWidth < 768;
-    camera.fov = mobile ? 64 : 56;
+    controller.defaultFov = mobile ? 68 : 56;
+    camera.fov = controller.defaultFov;
     camera.aspect = window.innerWidth / window.innerHeight;
     camera.updateProjectionMatrix();
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, mobile ? 1.5 : 2));
+    if (controller.heldView && !controller.tour) controller.selectView(controller.heldView, 0);
+    renderer.setPixelRatio(pixelLimit());
     renderer.setSize(window.innerWidth, window.innerHeight);
   });
 
-  // Dismiss loading mask cleanly
+  market.update(0, camera.position);
+  renderer.render(scene, camera);
+  await lens.warmup(scene, camera);
+  renderer.render(scene, camera);
   loadingEl.classList.add('done');
+
+  // Back off the drawing buffer on sustained slow frames. Reuse the last
+  // shadow map when the moving toy is far away.
+  renderer.shadowMap.autoUpdate = false;
+  let sampleTime = 0,
+    sampleFrames = 0,
+    shadowAge = 0;
+  function budget(elapsed, distance) {
+    shadowAge += elapsed;
+    if (distance < 4.8 || shadowAge >= 0.12) {
+      renderer.shadowMap.needsUpdate = true;
+      shadowAge = 0;
+    }
+    if (elapsed > 0 && elapsed < 0.18) {
+      sampleTime += elapsed;
+      sampleFrames++;
+    }
+    if (sampleTime < 2.5) return;
+    const fps = sampleFrames / sampleTime;
+    const ratio = renderer.getPixelRatio();
+    if (fps < 48 && ratio > 0.85) renderer.setPixelRatio(Math.max(0.85, ratio * 0.82));
+    else if (fps < 40 && lens.supported && lens.blend > 0.7) lens.supported = false;
+    sampleFrames = sampleTime = 0;
+  }
+
+  // Pause the film clock while the tab is hidden.
+  document.addEventListener('visibilitychange', () => {
+    lastTime = performance.now();
+  });
 
   // Main Animation Loop
   let lastTime = performance.now();
   function animate(now) {
     requestAnimationFrame(animate);
-    const dt = Math.min(0.04, Math.max(0.004, (now - lastTime) / 1000));
+    const elapsed = Math.max(0, (now - lastTime) / 1000);
+    const dt = Math.min(0.04, elapsed);
     lastTime = now;
 
-    controller.update(dt);
-    const { activeHotspot } = market.update(dt, camera.position);
+    controller.update(dt, elapsed);
+    if (controller.tour) progress.style.transform = 'scaleX(' + controller.tour.elapsed / TOUR_SECONDS + ')';
+    const { activeHotspot, santaDist } = market.update(dt, camera.position);
+    budget(elapsed, santaDist);
 
     // Update contextual proximity interaction bar cleanly
-    const nextId = activeHotspot ? activeHotspot.id : null;
+    const pose = controller.heldView;
+    const selected = pose && market.hotspots.find((h) => h.id === (pose === 'cottage' ? 'fireplace' : pose));
+    const hotspot =
+      controller.tour || controller.flyAnim || controller.pos.y > 3.4 ? null : selected || activeHotspot;
+    const nextId = hotspot?.id || null;
     if (nextId !== currentHotspotId) {
       currentHotspotId = nextId;
       if (!nextId) {
@@ -373,12 +444,12 @@ async function init() {
         } else {
           santaQuickActions.style.display = 'none';
           hotspotActionBtn.style.display = 'inline-flex';
-          hotspotActionBtn.textContent = activeHotspot.label;
+          hotspotActionBtn.textContent = hotspot.label;
         }
       }
     }
 
-    renderer.render(scene, camera);
+    lens.render(scene, camera, controller, dt);
   }
   requestAnimationFrame(animate);
 }
@@ -386,5 +457,6 @@ async function init() {
 init().catch((err) => {
   console.error('3D Christmas Market failed to initialize:', err);
   const el = document.getElementById('world-loading');
-  if (el) el.innerHTML = `<div style="color:#ffd2a6;padding:24px;text-align:center;">3D 场景初始化失败：${err.message}<br><a href="live2d.html" style="color:#fff;margin-top:12px;display:inline-block;">前往 Live2D 展台 →</a></div>`;
+  if (el)
+    el.innerHTML = `<div style="color:#ffd2a6;padding:24px;text-align:center;">3D 场景初始化失败：${err.message}<br><a href="live2d.html" style="color:#fff;margin-top:12px;display:inline-block;">前往 Live2D 展台 →</a></div>`;
 });

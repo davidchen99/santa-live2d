@@ -48,19 +48,6 @@ function loadLayerImage(file) {
   });
 }
 
-// Create seamless mirrored tile from an image crop so 360° wrapping has zero hard seam
-function createMirroredPhotoTile(img, sx, sy, sw, sh, outW = 512, outH = 512) {
-  const [c, ctx] = makeCanvas(outW, outH);
-  const halfW = outW / 2;
-  ctx.drawImage(img, sx, sy, sw, sh, 0, 0, halfW, outH);
-  ctx.save();
-  ctx.translate(outW, 0);
-  ctx.scale(-1, 1);
-  ctx.drawImage(img, sx, sy, sw, sh, 0, 0, halfW, outH);
-  ctx.restore();
-  return c;
-}
-
 // Procedural fallback + knit bump generator (authentic V-stitch knit relief!)
 export function createKnitBumpTexture(repeatX = 6, repeatY = 6) {
   const [c, ctx] = makeCanvas(256, 256);
@@ -80,13 +67,13 @@ export function createKnitBumpTexture(repeatX = 6, repeatY = 6) {
       ctx.lineCap = 'round';
       ctx.beginPath();
       ctx.moveTo(x + cw * 0.22, y + rh * 0.14);
-      ctx.quadraticCurveTo(x + cw * 0.36, y + rh * 0.55, x + cw * 0.48, y + rh * 0.90);
+      ctx.quadraticCurveTo(x + cw * 0.36, y + rh * 0.55, x + cw * 0.48, y + rh * 0.9);
       ctx.stroke();
       // Right loop of V-stitch
       ctx.strokeStyle = '#ececec';
       ctx.beginPath();
       ctx.moveTo(x + cw * 0.78, y + rh * 0.14);
-      ctx.quadraticCurveTo(x + cw * 0.64, y + rh * 0.55, x + cw * 0.52, y + rh * 0.90);
+      ctx.quadraticCurveTo(x + cw * 0.64, y + rh * 0.55, x + cw * 0.52, y + rh * 0.9);
       ctx.stroke();
     }
   }
@@ -133,286 +120,421 @@ export function createFluffyPompomBump() {
   return toTex(c, { repeatX: 2, repeatY: 2, srgb: false });
 }
 
-export async function createSantaKnitTextures() {
-  const [bodyImg, hatImg] = await Promise.all([
-    loadLayerImage('01_body.png'),
-    loadLayerImage('05_hat.png'),
-  ]);
-
-  // 1. Red diamond-knit body texture (sampled straight from 01_body.png!)
-  let bodyCanvas;
-  if (bodyImg) {
-    // Center clean diamond-knit area of 01_body.png (x: 285..595, y: 550..1030)
-    bodyCanvas = createMirroredPhotoTile(bodyImg, 285, 550, 310, 480, 512, 512);
-  } else {
-    const [c, ctx] = makeCanvas(512, 512);
-    ctx.fillStyle = '#a81316';
-    ctx.fillRect(0, 0, 512, 512);
-    ctx.fillStyle = '#7d0b0e';
-    for (let y = 0; y < 512; y += 128) {
-      for (let x = 0; x < 512; x += 128) {
+// Scan the inside of the garment row by row. Keep a full stitch on each
+// mirror boundary and remove the broad lighting gradient of the photograph.
+function knitPatch(img, kind, width, height, repeats) {
+  const [c, ctx] = makeCanvas(width, height);
+  const isCuff = kind === 'cuff',
+    isBody = kind === 'body';
+  const fallback = isCuff ? '#fff4df' : '#b51126';
+  ctx.fillStyle = fallback;
+  ctx.fillRect(0, 0, width, height);
+  if (img) {
+    for (let y = 0; y < height; y++) {
+      const t = y / height;
+      const sy = isBody ? 570 + t * 405 : isCuff ? 411 + t * 108 : 258 + t * 139;
+      const x0 = isBody ? 354 - 25 * t : isCuff ? 397 : 387 - 55 * Math.min(1, t * 1.55);
+      const x1 = isBody ? 489 + 16 * t : isCuff ? 506 : 495 + 8 * t;
+      ctx.drawImage(img, x0, sy, x1 - x0, 1.2, 0, y, width / 2, 1);
+    }
+    ctx.save();
+    ctx.translate(width, 0);
+    ctx.scale(-1, 1);
+    ctx.drawImage(c, 0, 0, width / 2, height, 0, 0, width / 2, height);
+    ctx.restore();
+  } else if (isBody) {
+    for (let x = 0; x <= width; x += width / 2) {
+      for (let y = x ? height / 4 : 0; y <= height; y += height / 2) {
         ctx.beginPath();
-        ctx.moveTo(x + 64, y + 8);
-        ctx.lineTo(x + 118, y + 64);
-        ctx.lineTo(x + 64, y + 120);
-        ctx.lineTo(x + 10, y + 64);
-        ctx.closePath();
+        ctx.moveTo(x, y - height / 4);
+        ctx.lineTo(x + width / 4, y);
+        ctx.lineTo(x, y + height / 4);
+        ctx.lineTo(x - width / 4, y);
+        ctx.fillStyle = '#83091e';
         ctx.fill();
       }
     }
-    bodyCanvas = c;
-  }
-
-  // 2. Hat red cone with white snowflake stitches (clean opaque crop from 05_hat.png — zero top corner shadow!)
-  let hatConeCanvas;
-  if (hatImg) {
-    // Clean opaque red snowflake-stitched cone crop (x: 344..524, y: 268..398)
-    hatConeCanvas = createMirroredPhotoTile(hatImg, 344, 268, 180, 130, 512, 256);
-  } else {
-    const [c, ctx] = makeCanvas(512, 256);
-    ctx.fillStyle = '#be0f15';
-    ctx.fillRect(0, 0, 512, 256);
-    ctx.strokeStyle = '#f8f2eb';
-    ctx.lineWidth = 7;
-    for (let x = 42; x < 512; x += 86) {
-      ctx.beginPath();
-      ctx.moveTo(x - 14, 155);
-      ctx.lineTo(x, 190);
-      ctx.lineTo(x + 14, 155);
-      ctx.stroke();
-    }
-    hatConeCanvas = c;
-  }
-
-  // 3. White ribbed brim cuff (sampled straight from 05_hat.png!)
-  let hatCuffCanvas;
-  if (hatImg) {
-    // Thick white ribbed cuff crop (x: 285..565, y: 405..525)
-    hatCuffCanvas = createMirroredPhotoTile(hatImg, 285, 405, 280, 120, 512, 192);
-  } else {
-    const [c, ctx] = makeCanvas(512, 192);
-    ctx.fillStyle = '#f2ebe3';
-    ctx.fillRect(0, 0, 512, 192);
-    hatCuffCanvas = c;
-  }
-
-  // 4. Red-and-white knitted scarf stripe texture
-  const [scarfC, sctx] = makeCanvas(512, 128);
-  const segs = 8;
-  const sw = 512 / segs;
-  for (let i = 0; i < segs; i++) {
-    sctx.fillStyle = i % 2 === 0 ? '#b70f16' : '#f1eae0';
-    sctx.fillRect(i * sw, 0, sw, 128);
-    // Subtle yarn stitch ticks
-    sctx.fillStyle = i % 2 === 0 ? 'rgba(255,210,200,0.12)' : 'rgba(130,90,80,0.11)';
-    for (let y = 4; y < 128; y += 12) {
-      for (let x = i * sw + 4; x < (i + 1) * sw; x += 10) {
-        sctx.fillRect(x, y, 5, 6);
+  } else if (!isCuff) {
+    ctx.strokeStyle = '#fff7e8';
+    ctx.lineWidth = 10;
+    for (let x = 32; x < width; x += 128) {
+      for (let j = 0; j < 3; j++) {
+        const y = height * 0.72 + j * 11;
+        ctx.beginPath();
+        ctx.moveTo(x - 13, y - 11);
+        ctx.lineTo(x, y + 7);
+        ctx.lineTo(x + 13, y - 11);
+        ctx.stroke();
       }
     }
   }
-
-  // 5. Left Rainbow Candy Cane spiral texture
-  const [rainC, rctx] = makeCanvas(256, 256);
-  const rainCols = ['#1b7a4b', '#1b5f9e', '#d92b3a', '#f7f3eb', '#e8a82e', '#1a4270'];
-  rctx.fillStyle = '#f7f3eb';
-  rctx.fillRect(0, 0, 256, 256);
-  rctx.save();
-  rctx.translate(128, 128);
-  rctx.rotate(Math.PI * 0.24);
-  for (let i = -14; i < 16; i++) {
-    rctx.fillStyle = rainCols[((i % rainCols.length) + rainCols.length) % rainCols.length];
-    rctx.fillRect(-260, i * 22, 520, 16);
+  const [b, bc] = makeCanvas(width, height);
+  const pixels = ctx.getImageData(0, 0, width, height);
+  const data = pixels.data,
+    relief = bc.createImageData(width, height);
+  const rand = seeded(751);
+  for (let i = 0; i < data.length; i += 4) {
+    const u = ((i / 4) % width) / width;
+    const v = Math.floor(i / 4 / width) / height;
+    const grain = rand() - 0.5;
+    const value = data[i] * 0.68 + data[i + 1] * 0.32;
+    const compensation = isBody ? 0.94 + u * (1 - u) * 0.99 : 1;
+    const column = u * (isBody ? 82 : isCuff ? 16 : 23);
+    const stitch = Math.cos(2 * Math.PI * (v * (isBody ? 86 : 13) + 0.27 * Math.cos(column * 6.283)));
+    const gain = compensation * (isCuff ? 1.08 : 1.12) + grain * 0.104 + stitch * 0.036;
+    data[i] = data[i] * gain + 4;
+    data[i + 1] = data[i + 1] * gain + (isCuff ? 4 : 5);
+    data[i + 2] = data[i + 2] * gain + (isCuff ? 12 : 10);
+    const h = value * 0.74 + 22 + grain * 29 + 12 * stitch;
+    relief.data.set([h, h, h, 255], i);
   }
-  rctx.restore();
+  ctx.putImageData(pixels, 0, 0);
+  bc.putImageData(relief, 0, 0);
+  const color = toTex(c, { repeatX: repeats });
+  const bump = toTex(b, { repeatX: repeats, srgb: false });
+  // Move mirror planes away from the centre of the face.
+  color.offset.x = bump.offset.x = isBody ? 0.22 : 0.125;
+  return [color, bump];
+}
 
-  // 6. Right Red-and-White Peppermint Candy Cane spiral texture
-  const [pepC, pctx] = makeCanvas(256, 256);
-  pctx.fillStyle = '#f8f2ec';
-  pctx.fillRect(0, 0, 256, 256);
-  pctx.save();
-  pctx.translate(128, 128);
-  pctx.rotate(-Math.PI * 0.24);
-  for (let i = -14; i < 16; i++) {
-    pctx.fillStyle = i % 2 === 0 ? '#cf232b' : '#f8f2ec';
-    pctx.fillRect(-260, i * 26, 520, 15);
-    if (i % 2 === 0) {
-      pctx.fillStyle = '#e8686d';
-      pctx.fillRect(-260, i * 26 + 15, 520, 3);
-    }
-  }
-  pctx.restore();
-
-  return {
-    bodyMap: toTex(bodyCanvas, { repeatX: 2, repeatY: 1 }),
-    hatConeMap: toTex(hatConeCanvas, { repeatX: 2, repeatY: 1 }),
-    hatCuffMap: toTex(hatCuffCanvas, { repeatX: 2, repeatY: 1 }),
-    scarfMap: toTex(scarfC, { repeatX: 1, repeatY: 1 }),
-    rainbowCandyMap: toTex(rainC, { repeatX: 3, repeatY: 1 }),
-    peppermintCandyMap: toTex(pepC, { repeatX: 3, repeatY: 1 }),
-    knitBump: createKnitBumpTexture(8, 8),
-    cuffBump: createRibbedCuffBump(6, 1),
-    pompomBump: createFluffyPompomBump(),
+export function seeded(seed) {
+  return () => {
+    seed = (Math.imul(1664525, seed) + 1013904223) >>> 0;
+    return seed / 4294967296;
   };
 }
 
-export function createDioramaTextures() {
-  // 1. Cozy Sparkling Felt-Snow Courtyard Ground (with stone ring path!)
-  const [snowC, sctx] = makeCanvas(1024, 1024);
-  const grd = sctx.createRadialGradient(512, 512, 40, 512, 512, 512);
-  grd.addColorStop(0, '#efe7dc');
-  grd.addColorStop(0.55, '#e2dce2');
-  grd.addColorStop(1, '#c2c8dc');
-  sctx.fillStyle = grd;
-  sctx.fillRect(0, 0, 1024, 1024);
-
-  // Subtle warm cobblestone ring path around the central Christmas tree
-  sctx.save();
-  sctx.translate(512, 512);
-  for (let ring = 0; ring < 2; ring++) {
-    const rad = ring === 0 ? 155 : 225;
-    const count = ring === 0 ? 34 : 46;
-    for (let i = 0; i < count; i++) {
-      const a = (i / count) * Math.PI * 2;
-      const sx = Math.cos(a) * rad + (Math.random() - 0.5) * 6;
-      const sy = Math.sin(a) * rad + (Math.random() - 0.5) * 6;
-      sctx.save();
-      sctx.translate(sx, sy);
-      sctx.rotate(a + Math.PI / 2);
-      sctx.fillStyle = `rgba(${175 + Math.floor(Math.random() * 24)}, ${158 + Math.floor(Math.random() * 22)}, ${146 + Math.floor(Math.random() * 18)}, 0.42)`;
-      sctx.beginPath();
-      sctx.roundRect(-14, -9, 28, 18, 6);
-      sctx.fill();
-      sctx.restore();
+function scarfWeave() {
+  const [c, ctx] = makeCanvas(512, 256);
+  const [b, bc] = makeCanvas(512, 256);
+  const rand = seeded(116);
+  const color = (i) => ((i % 13) + 13) % 13 < 7;
+  ctx.fillStyle = '#730f1f';
+  ctx.fillRect(0, 0, 512, 256);
+  bc.fillStyle = '#222';
+  bc.fillRect(0, 0, 512, 256);
+  for (let i = -1; i <= 52; i++) {
+    for (let j = -1; j <= 24; j++) {
+      const x = (i * 512) / 52 + Math.sin(j * 0.7854) * 2;
+      const y = (j * 256) / 24 + rand() * 1.6;
+      for (const s of [-1, 1]) {
+        const shade = rand() * 22;
+        for (const g of [ctx, bc]) {
+          g.lineCap = 'round';
+          g.beginPath();
+          g.moveTo(x - 4, y + s * 4);
+          g.quadraticCurveTo(x - 1, y + s * 2, x + 6.8, y);
+          g.strokeStyle = g === bc ? '#666' : color(i) ? '#8e071b' : '#bb9e84';
+          g.lineWidth = 6.4;
+          g.stroke();
+          g.strokeStyle = g === bc ? '#bbb' : color(i) ? 'rgb(' + (176 + shade) + ',12,35)' : '#ffedd8';
+          g.lineWidth = 4.7;
+          g.stroke();
+          g.strokeStyle = g === bc ? '#efefef' : 'rgba(255,241,220,.32)';
+          g.lineWidth = 1.3;
+          g.stroke();
+        }
+      }
     }
   }
-  sctx.restore();
+  return [toTex(c), toTex(b, { srgb: false })];
+}
 
-  // Soft snow drifts & micro-sparkle dots
-  for (let i = 0; i < 3600; i++) {
-    const x = Math.random() * 1024;
-    const y = Math.random() * 1024;
-    const r = 0.8 + Math.random() * 2.4;
-    sctx.fillStyle = Math.random() < 0.7 ? 'rgba(255,255,255,0.45)' : 'rgba(180,192,220,0.28)';
-    sctx.beginPath();
-    sctx.arc(x, y, r, 0, Math.PI * 2);
-    sctx.fill();
-  }
-
-  // Snow bump map
-  const [sbC, sbctx] = makeCanvas(512, 512);
-  sbctx.fillStyle = '#808080';
-  sbctx.fillRect(0, 0, 512, 512);
-  for (let i = 0; i < 2400; i++) {
-    const v = 90 + Math.floor(Math.random() * 130);
-    sbctx.fillStyle = `rgba(${v},${v},${v},0.35)`;
-    sbctx.beginPath();
-    sbctx.arc(Math.random() * 512, Math.random() * 512, 2 + Math.random() * 8, 0, Math.PI * 2);
-    sbctx.fill();
-  }
-
-  // 2. Warm Miniature Cedar Wood Planks
-  const [woodC, wctx] = makeCanvas(512, 512);
-  wctx.fillStyle = '#73452a';
-  wctx.fillRect(0, 0, 512, 512);
-  const planks = 8;
-  const ph = 512 / planks;
-  for (let i = 0; i < planks; i++) {
-    const y = i * ph;
-    const shade = (Math.random() - 0.5) * 18;
-    wctx.fillStyle = `rgb(${114 + shade}, ${69 + shade * 0.7}, ${42 + shade * 0.5})`;
-    wctx.fillRect(0, y + 2, 512, ph - 3);
-    // Grain lines
-    wctx.strokeStyle = 'rgba(42,20,10,0.22)';
-    wctx.lineWidth = 1.5;
-    for (let g = 0; g < 6; g++) {
-      wctx.beginPath();
-      const gy = y + 6 + Math.random() * (ph - 12);
-      wctx.moveTo(0, gy);
-      wctx.bezierCurveTo(170, gy + (Math.random() - 0.5) * 8, 340, gy + (Math.random() - 0.5) * 8, 512, gy);
-      wctx.stroke();
+// The spiral advances by an integral period across the UV seam. A single
+// longitudinal stripe continues around the bend and over its rounded end.
+function sugarSpiral(rainbow) {
+  const [c, ctx] = makeCanvas(512, 128);
+  const palette = rainbow
+    ? [
+        [0, '#143856'],
+        [0.22, '#116c84'],
+        [0.39, '#fff0d1'],
+        [0.45, '#be1b34'],
+        [0.56, '#fff3d9'],
+        [0.65, '#285d39'],
+        [0.88, '#f5ab2b'],
+      ]
+    : [
+        [0, '#ba071b'],
+        [0.29, '#ef3941'],
+        [0.34, '#fff4dc'],
+        [0.73, '#df263d'],
+        [0.81, '#fff0df'],
+      ];
+  for (let y = 0; y < 128; y++) {
+    for (let j = -1; j <= 4; j++) {
+      const x = j * 128 + (rainbow ? -y : y);
+      palette.forEach(([offset, col], i) => {
+        ctx.fillStyle = col;
+        ctx.fillRect(x + offset * 128, y, ((palette[i + 1]?.[0] ?? 1) - offset) * 128 + 1, 1);
+      });
     }
-    wctx.fillStyle = '#3a1f12';
-    wctx.fillRect(0, y, 512, 2.5);
   }
+  return toTex(c);
+}
 
-  // 3. Red-White Festive Market Awning Stripes
-  const [awnC, actx] = makeCanvas(256, 256);
-  for (let i = 0; i < 8; i++) {
-    actx.fillStyle = i % 2 === 0 ? '#b8252a' : '#f7efe3';
-    actx.fillRect(i * 32, 0, 32, 256);
+function flock() {
+  const [c, ctx] = makeCanvas(128, 128);
+  const rand = seeded(41);
+  ctx.lineCap = 'round';
+  for (let i = 0; i < 170; i++) {
+    const x = 18 + rand() * 92;
+    ctx.strokeStyle = 'rgba(255,255,255,' + (0.22 + rand() * 0.65) + ')';
+    ctx.lineWidth = 0.55 + rand() * 2.4;
+    ctx.beginPath();
+    ctx.moveTo(x, 126);
+    ctx.quadraticCurveTo(x + rand() * 35 - 17, 56, x + rand() * 31 - 16, 2 + rand() * 82);
+    ctx.stroke();
   }
-  actx.fillStyle = 'rgba(0,0,0,0.06)';
-  for (let y = 0; y < 256; y += 6) actx.fillRect(0, y, 256, 2);
+  return toTex(c, { wrap: THREE.ClampToEdgeWrapping });
+}
 
-  // 4. Needle-Felted Pine Texture
-  const [pineC, pictx] = makeCanvas(256, 256);
-  pictx.fillStyle = '#1f5336';
-  pictx.fillRect(0, 0, 256, 256);
-  for (let i = 0; i < 1800; i++) {
-    const x = Math.random() * 256;
-    const y = Math.random() * 256;
-    pictx.strokeStyle = Math.random() < 0.5 ? '#2c6d48' : '#163d27';
-    pictx.lineWidth = 1.6;
-    pictx.beginPath();
-    pictx.moveTo(x, y);
-    pictx.lineTo(x + (Math.random() - 0.5) * 10, y + 6 + Math.random() * 8);
-    pictx.stroke();
-  }
-
-  // 5. Glowing Warm Cottage Windowpane
-  const [winC, wictx] = makeCanvas(256, 256);
-  const wgrd = wictx.createRadialGradient(128, 138, 12, 128, 128, 145);
-  wgrd.addColorStop(0, '#fff3c4');
-  wgrd.addColorStop(0.55, '#ffbe63');
-  wgrd.addColorStop(1, '#c96b2c');
-  wictx.fillStyle = wgrd;
-  wictx.fillRect(0, 0, 256, 256);
-  // Wooden window mullions
-  wictx.strokeStyle = '#5b331d';
-  wictx.lineWidth = 16;
-  wictx.strokeRect(8, 8, 240, 240);
-  wictx.lineWidth = 10;
-  wictx.beginPath();
-  wictx.moveTo(128, 0);
-  wictx.lineTo(128, 256);
-  wictx.moveTo(0, 128);
-  wictx.lineTo(256, 128);
-  wictx.stroke();
-
-  // 6. Cozy Woven Knitted Rug for Santa & Cottage
-  const [rugC, rgctx] = makeCanvas(256, 256);
-  rgctx.fillStyle = '#8b1e24';
-  rgctx.fillRect(0, 0, 256, 256);
-  rgctx.strokeStyle = '#f2dec1';
-  rgctx.lineWidth = 10;
-  rgctx.beginPath();
-  rgctx.arc(128, 128, 108, 0, Math.PI * 2);
-  rgctx.stroke();
-  rgctx.strokeStyle = '#d99a4e';
-  rgctx.lineWidth = 5;
-  rgctx.beginPath();
-  rgctx.arc(128, 128, 84, 0, Math.PI * 2);
-  rgctx.stroke();
-
-  // 7. Soft Circular Ground Shadow Blob
-  const [shC, shctx] = makeCanvas(128, 128);
-  const shg = shctx.createRadialGradient(64, 64, 6, 64, 64, 62);
-  shg.addColorStop(0, 'rgba(20, 14, 24, 0.52)');
-  shg.addColorStop(0.6, 'rgba(20, 14, 24, 0.2)');
-  shg.addColorStop(1, 'rgba(20, 14, 24, 0)');
-  shctx.fillStyle = shg;
-  shctx.fillRect(0, 0, 128, 128);
-
+export async function createSantaKnitTextures() {
+  const [bodyImg, hatImg] = await Promise.all([loadLayerImage('01_body.png'), loadLayerImage('05_hat.png')]);
+  const [bodyMap, bodyBump] = knitPatch(bodyImg, 'body', 512, 512, 4);
+  const [hatConeMap, hatBump] = knitPatch(hatImg, 'hat', 512, 256, 2);
+  const [hatCuffMap, cuffBump] = knitPatch(hatImg, 'cuff', 512, 256, 5);
+  const [scarfMap, scarfBump] = scarfWeave();
   return {
-    snowGroundMap: toTex(snowC, { repeatX: 1, repeatY: 1, wrap: THREE.ClampToEdgeWrapping }),
-    snowBump: toTex(sbC, { repeatX: 6, repeatY: 6, srgb: false }),
-    woodMap: toTex(woodC, { repeatX: 2, repeatY: 2 }),
-    awningMap: toTex(awnC, { repeatX: 2, repeatY: 1 }),
-    pineMap: toTex(pineC, { repeatX: 3, repeatY: 2 }),
-    windowMap: toTex(winC, { repeatX: 1, repeatY: 1, wrap: THREE.ClampToEdgeWrapping }),
-    rugMap: toTex(rugC, { repeatX: 1, repeatY: 1, wrap: THREE.ClampToEdgeWrapping }),
-    shadowBlobMap: toTex(shC, { repeatX: 1, repeatY: 1, wrap: THREE.ClampToEdgeWrapping }),
+    bodyMap,
+    bodyBump,
+    hatConeMap,
+    hatBump,
+    hatCuffMap,
+    cuffBump,
+    scarfMap,
+    scarfBump,
+    rainbowCandyMap: sugarSpiral(true),
+    peppermintCandyMap: sugarSpiral(false),
+    knitBump: createKnitBumpTexture(5, 1),
+    pompomBump: createFluffyPompomBump(),
+    fuzzMap: flock(),
+  };
+}
+
+// Per-pixel, repeatable material grain. All image sources are local canvases.
+function surface(w, h, paint, repeats = 1) {
+  const [c, ctx] = makeCanvas(w, h);
+  const img = ctx.createImageData(w, h);
+  const rand = seeded(133);
+  for (let i = 0; i < w * h; i++) {
+    const [r, g, b] = paint(i % w, Math.floor(i / w), rand() - 0.5);
+    img.data[i * 4] = r;
+    img.data[i * 4 + 1] = g;
+    img.data[i * 4 + 2] = b;
+    img.data[i * 4 + 3] = 255;
+  }
+  ctx.putImageData(img, 0, 0);
+  return toTex(c, { repeatX: repeats, repeatY: repeats });
+}
+
+export function radialMap(stops, size = 128) {
+  const [c, ctx] = makeCanvas(size, size);
+  const g = ctx.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
+  for (const [t, color] of stops) g.addColorStop(t, color);
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, size, size);
+  return toTex(c, { wrap: THREE.ClampToEdgeWrapping });
+}
+
+function snowfield(rand) {
+  const [c, ctx] = makeCanvas(1024, 1024);
+  ctx.fillStyle = '#d3e2f7';
+  ctx.fillRect(0, 0, 1024, 1024);
+  // A 32 m local snow blanket uses the same x,z coordinates as the walk mesh.
+  ctx.translate(512, 512);
+  ctx.scale(32, 32);
+  const stain = (x, z, r, rgb, opacity) => {
+    const g = ctx.createRadialGradient(x, z, 0, x, z, r);
+    g.addColorStop(0, 'rgba(' + rgb + ',' + opacity + ')');
+    g.addColorStop(0.44, 'rgba(' + rgb + ',' + opacity * 0.59 + ')');
+    g.addColorStop(1, 'rgba(' + rgb + ',0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(x - r, z - r, 2 * r, 2 * r);
+  };
+  for (let i = 0; i < 900; i++) {
+    const a = rand() * 6.283,
+      r = rand() * 17;
+    stain(r * Math.sin(a), r * Math.cos(a), rand() * 1.8 + 0.25, i % 2 ? '109,134,180' : '255,255,255', 0.12);
+  }
+  for (const [x, z, r] of [
+    [0, 0, 3.6],
+    [2.3, 3.8, 2.18],
+    [-5.8, 0.2, 3],
+    [5.8, -4.6, 4.1],
+    [6.8, 2.2, 1.9],
+  ]) {
+    stain(x, z, r, '34,42,76', 0.76);
+  }
+  for (let i = 0; i < 180; i++) {
+    const a = i * 2.39996,
+      r = 2.78 + 0.26 * Math.sin(3 * a) + (rand() - 0.5) * 0.98;
+    const x = r * Math.sin(a),
+      z = r * Math.cos(a);
+    stain(x, z, rand() * 0.17 + 0.06, '158,144,143', 0.25);
+  }
+  return toTex(c, { wrap: THREE.ClampToEdgeWrapping });
+}
+
+function firSprig(rand) {
+  const [c, g] = makeCanvas(256, 256);
+  const line = (x, y, x2, y2, size, col) => {
+    g.strokeStyle = col;
+    g.lineWidth = size;
+    g.beginPath();
+    g.moveTo(x, y);
+    g.lineTo(x2, y2);
+    g.stroke();
+  };
+  // Fan of drooping shoots, from the stem in the top centre to frayed tips.
+  for (let j = -4; j <= 4; j++) {
+    const dx = j * 26,
+      dy = 230 - Math.abs(j) * 25 + rand() * 12;
+    const x = 128 + dx,
+      y = dy;
+    line(128, 0, x, y, 6, '#55473a');
+    for (let i = 0; i < 92; i++) {
+      const t = rand(),
+        px = 128 + dx * t,
+        py = dy * t;
+      const end = (i % 2 ? 1 : -1) * (6 + rand() * 16) * (1.3 - 0.75 * t);
+      line(
+        px,
+        py,
+        px + end + dx * 0.071,
+        py + 9 + rand() * 16,
+        2.3 + rand() * 2.4,
+        ['#4d8869', '#205343', '#96b69a', '#376949', '#739376'][i % 5]
+      );
+    }
+  }
+  return toTex(c, { wrap: THREE.ClampToEdgeWrapping });
+}
+
+export function chalkMenu() {
+  const [c, g] = makeCanvas(512, 512);
+  const rand = seeded(282);
+  g.fillStyle = '#102b2a';
+  g.fillRect(0, 0, 512, 512);
+  g.strokeStyle = '#cda777';
+  g.lineWidth = 3;
+  g.strokeRect(18, 18, 476, 476);
+  g.fillStyle = '#ffd693';
+  g.textAlign = 'center';
+  g.font = 'italic bold 45px Georgia, serif';
+  g.fillText('Christmas Café', 256, 90);
+  g.font = 'bold 24px Georgia, serif';
+  g.fillText('✧    —   MENU   —    ✧', 256, 142);
+  ['热红酒', '肉桂可可', '手作拐杖糖'].forEach((s, i) => {
+    g.save();
+    g.translate(56, 221 + i * 96);
+    g.rotate(-0.025 + 0.015 * i);
+    g.fillStyle = '#fff6db';
+    g.textAlign = 'left';
+    g.font = 'bold 43px KaiTi, STKaiti, serif';
+    g.fillText(s, 0, 0);
+    g.font = 'italic 22px Georgia, serif';
+    g.fillStyle = '#c7dac0';
+    g.fillText(['Mulled wine', 'Cinnamon cocoa', 'Candy cane'][i], 1, 32);
+    g.font = 'italic 37px Georgia, serif';
+    g.fillStyle = '#ffd693';
+    g.fillText(['28', '22', '12'][i], 332, 0);
+    g.restore();
+  });
+  for (let i = 0; i < 23000; i++) {
+    g.fillStyle = i % 2 ? '#fcf9ed12' : '#0e241f75';
+    g.fillRect(rand() * 512, rand() * 512, 1 + rand() * 2, 1);
+  }
+  return toTex(c);
+}
+
+export function createDioramaTextures() {
+  const rand = seeded(1219),
+    { sin, cos, exp, abs, PI } = Math;
+  const snowGroundMap = snowfield(rand);
+  const snowBump = surface(
+    256,
+    256,
+    (x, y, n) => {
+      const v = 152 + 102 * n + 16 * sin(0.22 * x) * sin(0.16 * y + 0.05 * x);
+      return [v, v, v];
+    },
+    22
+  );
+  snowBump.colorSpace = THREE.NoColorSpace;
+  const woodMap = surface(512, 256, (x, y, n) => {
+    const a = (x * PI) / 256;
+    const ring = Math.hypot((x - 192) * 0.38, y - 114);
+    const knot = exp((-ring * ring) / 300);
+    const g = y + sin(a + y * 0.07) * 2.1 + 1.6 * cos(3 * a - 0.05 * y) + knot * 15;
+    const l =
+      211 +
+      13 * sin(g * 0.35) +
+      8 * sin(g * 1.7) +
+      8 * sin(g * 0.74) -
+      25 * cos(g * 0.48) ** 16 +
+      n * 39 -
+      knot * (46 + 45 * cos(ring));
+    return [l + 25, l - 4, l - 23];
+  });
+  const stone = surface(256, 256, (x, y, n) => {
+    const grain =
+      195 +
+      44 * n +
+      12 * sin(x * 0.19 + sin(y * 0.14)) * cos(y * 0.24) +
+      11 * sin(x * 0.53 + cos(y * 0.28)) +
+      11 * cos(x * 0.04 + y * 0.14) * cos(y * 0.08);
+    return [grain + 8, grain + 2, grain];
+  });
+  const plaid = surface(256, 256, (x, y, n) => {
+    let a = x % 64,
+      b = y % 64;
+    const crossing = (a < 24) + (b < 24);
+    const stripe = a < 3 || b < 3 || abs(a - 41) < 1.7 || abs(b - 41) < 1.7;
+    const v = 15 * sin(((x - y) * PI) / 2) + 16 * n;
+    return stripe ? [237 + v, 188 + v, 101 + v] : [173 - 72 * crossing + v, 29 + crossing * 11 + v, 38 + v];
+  });
+  const awningMap = surface(256, 256, (x, y, n) => {
+    const v = n * 25 + 11 * sin((x / 256) * PI * 16);
+    return x % 32 < 16 ? [173 + v, 26 + v, 41 + v] : [241 + v, 213 + v, 163 + v];
+  });
+  const windowMap = surface(256, 256, (x, y, n) => {
+    const fog = ((x - 128) ** 2 + (y - 128) ** 2) / 31000;
+    const light = sin(0.019 * y + 1) * 29 + n * (13 + fog * 79) + 11 * cos(0.09 * x + 0.025 * y);
+    return [255 - 52 * fog + light, 177 - 57 * fog + light, 90 + 16 * fog + light];
+  });
+  const rugMap = surface(512, 512, (x, y, n) => {
+    const d = Math.hypot(x - 256, y - 256),
+      a = Math.atan2(y - 256, x - 256);
+    const hoop = abs(d - 202) + abs(sin(24 * a)) * 19;
+    const gold = abs(d - 242) < 3 || abs(d - 175) < 2 || abs(hoop - 17) < 3 || abs(d - 154) < 3;
+    const v = n * 31 + 7 * sin(y * PI * 0.5) + 7 * cos(x * PI * 0.5);
+    return gold ? [227 + v, 180 + v, 109 + v] : [133 + v, 20 + v, 33 + v];
+  });
+  const shadowBlobMap = radialMap([
+    [0, '#170f20c9'],
+    [0.55, '#22192d63'],
+    [1, '#20132c00'],
+  ]);
+  const smoke = radialMap([
+    [0, '#fffbee9e'],
+    [0.4, '#fff9eb65'],
+    [0.75, '#fffffe25'],
+    [1, '#ffffff00'],
+  ]);
+  return {
+    snowGroundMap,
+    snowBump,
+    woodMap,
+    stone,
+    plaid,
+    awningMap,
+    pineMap: firSprig(rand),
+    windowMap,
+    rugMap,
+    shadowBlobMap,
+    smoke,
+    menu: chalkMenu(),
   };
 }
 

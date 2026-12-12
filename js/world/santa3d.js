@@ -9,6 +9,8 @@
  */
 import * as THREE from '../../vendor/three.module.min.js';
 
+import { seeded } from './textures.js';
+
 class Spring {
   constructor(val = 0, k = 120, d = 12) {
     this.x = val;
@@ -24,53 +26,307 @@ class Spring {
     return this.x;
   }
   impulse(dv) {
-    this.v += dv;
+    this.v = THREE.MathUtils.clamp(this.v + dv, -6, 6);
   }
 }
 
-function createCandyCaneGeometry(mirrorX = 1) {
-  // Smooth J-hook candy cane curve (origin at hidden base behind hat)
-  const pts = [
-    new THREE.Vector3(0.0, 0.0, 0.0),
-    new THREE.Vector3(mirrorX * 0.14, 0.24, 0.0),
-    new THREE.Vector3(mirrorX * 0.27, 0.48, 0.01),
-    new THREE.Vector3(mirrorX * 0.36, 0.62, 0.02),
-    new THREE.Vector3(mirrorX * 0.48, 0.63, 0.02),
-    new THREE.Vector3(mirrorX * 0.56, 0.54, 0.02),
-    new THREE.Vector3(mirrorX * 0.54, 0.42, 0.02),
-    new THREE.Vector3(mirrorX * 0.49, 0.34, 0.02),
-  ];
-  const curve = new THREE.CatmullRomCurve3(pts);
-  const tube = new THREE.TubeGeometry(curve, 36, 0.044, 14, false);
-  return { tube, endPt: pts[pts.length - 1] };
+const TAU = Math.PI * 2;
+const V = THREE.Vector3;
+const { sin, cos, sqrt, max, abs, exp } = Math;
+
+// Indexed cloth grid. The first and last vertices share their lighting
+// normal but keep separate UVs so no texture interpolates across the seam.
+function cloth(cols, rows, sample, closed = true) {
+  const vertices = [],
+    colors = [],
+    uv = [],
+    triangles = [];
+  for (let j = 0; j <= rows; j++) {
+    for (let i = 0; i <= cols; i++) {
+      const u = i / cols,
+        v = j / rows;
+      const [x, y, z, shade = 1, s = u, t = v] = sample(u, v, j);
+      vertices.push(x, y, z);
+      colors.push(shade, shade, shade);
+      uv.push(s, t);
+      const a = i + j * (cols + 1),
+        b = a + cols + 1;
+      if (i < cols && j < rows) triangles.push(a, a + 1, b, b, a + 1, b + 1);
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setIndex(triangles);
+  for (const [key, data, size] of [
+    ['position', vertices, 3],
+    ['color', colors, 3],
+    ['uv', uv, 2],
+  ]) {
+    geo.setAttribute(key, new THREE.Float32BufferAttribute(data, size));
+  }
+  geo.computeVertexNormals();
+  if (closed) {
+    const n = geo.attributes.normal;
+    for (let i = 0; i < n.count; i += cols + 1) {
+      const avg = new V()
+        .fromBufferAttribute(n, i)
+        .add(new V().fromBufferAttribute(n, i + cols))
+        .normalize();
+      n.setXYZ(i, avg.x, avg.y, avg.z);
+      n.setXYZ(i + cols, avg.x, avg.y, avg.z);
+    }
+  }
+  return geo;
 }
 
-function createFluffyPompom(radius, pompomBump) {
-  const grp = new THREE.Group();
-  const coreMat = new THREE.MeshStandardMaterial({
-    color: 0xf7f2eb,
-    roughness: 0.96,
-    metalness: 0.0,
-    bumpMap: pompomBump,
-    bumpScale: 0.024,
+function roundedKnit(profile, columns, deform) {
+  return cloth(columns, profile.length - 1, (u, v, i) => {
+    const a = (u - 0.5) * TAU;
+    const [radius, h, t = v] = profile[i];
+    const [dr, dy, shade, tilt = 0] = deform(a, h, v);
+    const r = radius + dr * Math.min(1, radius * 10);
+    return [r * sin(a) + tilt, h + dy, r * cos(a), shade, u, t];
   });
-  const core = new THREE.Mesh(new THREE.SphereGeometry(radius, 24, 20), coreMat);
-  core.castShadow = true;
-  grp.add(core);
+}
 
-  // Subtle translucent soft wool fuzz shell for plush silhouette
-  const fuzzMat = new THREE.MeshStandardMaterial({
-    color: 0xffffff,
-    roughness: 1.0,
-    transparent: true,
-    opacity: 0.22,
-    bumpMap: pompomBump,
-    bumpScale: 0.03,
-    depthWrite: false,
+function mount(parent, geometry, material, x = 0, y = 0, z = 0) {
+  const m = new THREE.Mesh(geometry, material);
+  m.position.set(x, y, z);
+  m.castShadow = !material.transparent;
+  m.receiveShadow = true;
+  m.userData.interactive = 'santa';
+  parent.add(m);
+  return m;
+}
+
+function yarn(map, bumpMap, bumpScale, color = 0xffffff) {
+  return new THREE.MeshPhysicalMaterial({
+    map,
+    bumpMap,
+    bumpScale,
+    color,
+    roughness: 0.91,
+    vertexColors: true,
+    sheen: 0.36,
+    sheenRoughness: 0.93,
+    sheenColor: new THREE.Color(0xf3d6ba),
   });
-  const fuzz = new THREE.Mesh(new THREE.SphereGeometry(radius * 1.07, 18, 14), fuzzMat);
-  grp.add(fuzz);
-  return grp;
+}
+
+function candy(parent, side, map) {
+  const pivot = new THREE.Group();
+  pivot.position.set(side * 0.142, 0.083, -0.134);
+  parent.add(pivot);
+  const path =
+    side < 0
+      ? [
+          [0, 0],
+          [0.14, 0.17],
+          [0.278, 0.295],
+          [0.372, 0.321],
+          [0.454, 0.284],
+          [0.482, 0.183],
+          [0.43, 0.107],
+          [0.35, 0.064],
+        ]
+      : [
+          [0, 0],
+          [0.09, 0.24],
+          [0.15, 0.398],
+          [0.227, 0.475],
+          [0.32, 0.464],
+          [0.37, 0.388],
+          [0.358, 0.301],
+          [0.32, 0.215],
+        ];
+  const curve = new THREE.CatmullRomCurve3(path.map(([x, y]) => new V(side * x, y, 0.08 * x)));
+  const g = new THREE.TubeGeometry(curve, 32, side < 0 ? 0.045 : 0.05, 14, false);
+  const { position, uv } = g.attributes;
+  const end = curve.getPoint(1),
+    tangent = curve.getTangent(1);
+  // Roll the last two rings onto the tangent, preserving the spiral UV.
+  for (let j = 30; j <= 32; j++) {
+    const p = curve.getPointAt(j / 32);
+    for (let k = 0; k <= 14; k++) {
+      const i = j * 15 + k;
+      const q = new V()
+        .fromBufferAttribute(position, i)
+        .sub(p)
+        .multiplyScalar([1, 0.77, 0.001][j - 30]);
+      q.add(end).addScaledVector(tangent, [-0.044, -0.008, 0.009][j - 30]);
+      position.setXYZ(i, q.x, q.y, q.z);
+      uv.setX(i, 0.956 + (j - 30) * 0.022);
+    }
+  }
+  g.computeVertexNormals();
+  mount(
+    pivot,
+    g,
+    new THREE.MeshPhysicalMaterial({
+      map,
+      roughness: 0.235,
+      clearcoat: 0.92,
+      clearcoatRoughness: 0.14,
+      ior: 1.49,
+    })
+  );
+  return pivot;
+}
+
+function pompom(radius, tex, seed) {
+  const group = new THREE.Group();
+  const rand = seeded(seed);
+  const ripple = (x, y, z) =>
+    1 +
+    0.026 * sin(x * 9 + y * 7) * cos(z * 13 - y * 5) +
+    0.017 * sin(y * 18 + z * 10 + seed) * cos(x * 17 + z * 8) +
+    0.013 * sin(z * 9 + x * 3);
+  const core = new THREE.IcosahedronGeometry(1, 6);
+  const p = core.attributes.position,
+    shades = [];
+  // Keep the sphere's smooth normals under tiny irregular clumps.
+  for (let i = 0; i < p.count; i++) {
+    const x = p.getX(i),
+      y = p.getY(i),
+      z = p.getZ(i);
+    const r = ripple(x, y, z);
+    p.setXYZ(i, x * r * radius, y * r * radius * 0.975, z * r * radius);
+    const b = 0.91 + (r - 1) * 2.5 + Math.min(0, y) * 0.12;
+    shades.push(b, b, b);
+  }
+  core.setAttribute('color', new THREE.Float32BufferAttribute(shades, 3));
+  const wool = yarn(null, tex.pompomBump, 0.0035, 0xfff6ea);
+  wool.sheen = 0.84;
+  wool.emissive.setHex(0x3e3029);
+  mount(group, core, wool);
+  // Two lengths of cotton tufts, distributed uniformly over the sphere.
+  // Every tuft grows radially, so the outline works at any viewing angle.
+  for (const [count, length, width, opacity] of [
+    [580, 0.115, 0.22, 0.8],
+    [460, 0.186, 0.123, 0.57],
+  ]) {
+    const points = [],
+      normals = [],
+      uvs = [],
+      indices = [],
+      colors = [];
+    for (let i = 0; i < count; i++) {
+      const y = (2 * (i + 0.5)) / count - 1,
+        a = i * 2.399963 + 0.19 * rand();
+      const h = sqrt(1 - y * y);
+      const n = new V(h * cos(a), y, h * sin(a));
+      const side = new V(-sin(a), 0, cos(a)).applyAxisAngle(n, TAU * rand()).multiplyScalar(width * 0.5);
+      const root = n.clone().multiplyScalar(ripple(n.x, n.y, n.z) - 0.055);
+      const tip = root
+        .clone()
+        .addScaledVector(n, length * (0.72 + rand() * 0.56))
+        .addScaledVector(side, rand() - 0.5);
+      const b = 0.76 + rand() * 0.24;
+      for (const [anchor, s] of [
+        [root, -1],
+        [root, 1],
+        [tip, -1],
+        [tip, 1],
+      ]) {
+        const v = anchor.clone().addScaledVector(side, s);
+        points.push(v.x * radius, v.y * radius * 0.975, v.z * radius);
+        normals.push(n.x, n.y, n.z);
+        colors.push(b, b, b);
+      }
+      uvs.push(0, 0, 1, 0, 0, 1, 1, 1);
+      const k = i * 4;
+      indices.push(k, k + 1, k + 2, k + 1, k + 3, k + 2);
+    }
+    const g = new THREE.BufferGeometry();
+    g.setIndex(indices);
+    for (const [key, data, size] of [
+      ['position', points, 3],
+      ['normal', normals, 3],
+      ['color', colors, 3],
+      ['uv', uvs, 2],
+    ]) {
+      g.setAttribute(key, new THREE.Float32BufferAttribute(data, size));
+    }
+    const fuzz = new THREE.MeshLambertMaterial({
+      color: 0xfff8f1,
+      emissive: 0x54443a,
+      vertexColors: true,
+      map: tex.fuzzMap,
+      transparent: true,
+      opacity,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    // Both sides of a fibre receive the same outward soft lighting.
+    fuzz.onBeforeCompile = (shader) => {
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <normal_fragment_begin>',
+        THREE.ShaderChunk.normal_fragment_begin.replace('normal *= faceDirection;', '')
+      );
+    };
+    fuzz.forceSinglePass = true;
+    mount(group, g, fuzz).renderOrder = 3;
+  }
+  return group;
+}
+
+// An opaque cotton lining closes the neck. A separate outer layer curls up
+// along the front opening, leaving space for the knitted band underneath.
+function collar(parent, tex) {
+  for (let layer = 0; layer < 2; layer++) {
+    const g = cloth(108, 5, (u, v) => {
+      const f = 1 - v,
+        a = (u - 0.5) * TAU;
+      const fold = sin(15 * a + 0.64 * sin(5 * a) + 0.4 * v + layer * 0.57);
+      const ridge = 0.65 * fold + 0.28 * sin(26 * a + 1.7 * f) + 0.13 * cos(37 * a);
+      const slit = exp(-((a + 0.02) ** 2) * 8);
+      const lift = 0.082 * slit + 0.026 * sin(3 * a) + 0.012 * cos(7 * a - 1);
+      const r = 0.237 + f * (0.134 + layer * 0.03 + 0.031 * ridge - 0.067 * slit) + 0.009 * layer;
+      const y = 0.817 - f * (0.198 - lift - layer * 0.011 + 0.014 * fold);
+      const shade = (0.795 + 0.342 * ridge) * (1 - 0.5 * v ** 2);
+      return [r * sin(a), y, r * cos(a), shade, u, v];
+    });
+    const mat = new THREE.MeshStandardMaterial({
+      color: layer ? 0xfff9ed : 0xf6e7d9,
+      vertexColors: true,
+      roughness: 0.94,
+      side: THREE.DoubleSide,
+      bumpMap: tex.pompomBump,
+      bumpScale: 0.0015,
+      emissive: 0x352524,
+      transparent: !!layer,
+      opacity: layer ? 0.79 : 1,
+      depthWrite: !layer,
+    });
+    mount(parent, g, mat).renderOrder = layer;
+  }
+}
+
+function foldedScarf(short) {
+  // The broad faces follow the chest, the narrow edges roll under. Width
+  // and height taper independently at the gathered end next to the pom.
+  return cloth(20, short ? 14 : 38, (u, t) => {
+    const a = TAU * u;
+    const across = cos(a);
+    const gather =
+      (1 - 0.62 * THREE.MathUtils.smoothstep(t, 0.76, 1)) * (0.36 + 0.64 * THREE.MathUtils.smoothstep(t, 0, 0.18));
+    const width = (short ? 0.05 : 0.09) * gather * (1 + 0.08 * sin(12 * t));
+    const slope = short ? 1.1 : 0.53 + 0.16 * sin(6.1 * t);
+    // Start the return underneath the long tail. Only turn upwards inside
+    // the pompom so the edge stays below the pleats, even during a nod.
+    const seamY = short
+      ? 0.575 - 0.02 * sin(Math.PI * t) + 0.085 * THREE.MathUtils.smoothstep(t, 0.47, 1)
+      : 0.77 - 0.515 * t;
+    const py = seamY + across * width * sin(slope);
+    const angle =
+      (short ? 0.147 + 0.764 * t : -0.105 + 1.074 * t - 0.062 * sin(6.2 * t)) + across * width * cos(slope) * 2.64;
+    const centre = short ? 0.352 + 0.06 * t : 0.408 + 0.013 * sin(10.4 * t - 0.35) - 0.176 * exp(-t * 14);
+    const fold = 0.012 * cos(across * 4.25 + t * 9) + 0.007 * sin(19 * t - across * 2);
+    const thickness = 0.025 * Math.sign(sin(a)) * abs(sin(a)) ** 0.56;
+    const r = centre + fold + thickness;
+    const px = r * sin(angle),
+      z = r * cos(angle);
+    return [px, py, z, 0.9 + 5 * fold, short ? t * 0.54 : t, u];
+  });
 }
 
 export class HandmadeSanta3D {
@@ -107,263 +363,164 @@ export class HandmadeSanta3D {
     this.root.add(this.particleGroup);
 
     this._buildDoll();
-    this._buildGlowRing();
+    this.sparkGeo = new THREE.OctahedronGeometry(0.039, 0);
   }
 
   _buildDoll() {
     const tex = this.textures;
-
-    // Pivot at ground base for juicy squash-and-stretch hops
     this.dollPivot = new THREE.Group();
     this.root.add(this.dollPivot);
-
-    // 1. RED KNITTED SWEATER BODY (Lathe matching 01_body.png exact silhouette!)
-    const bodyPts = [
-      new THREE.Vector2(0.0, 0.0),
-      new THREE.Vector2(0.26, 0.0),
-      new THREE.Vector2(0.32, 0.03),
-      new THREE.Vector2(0.34, 0.11),
-      new THREE.Vector2(0.365, 0.24),
-      new THREE.Vector2(0.37, 0.40),
-      new THREE.Vector2(0.35, 0.56),
-      new THREE.Vector2(0.31, 0.70),
-      new THREE.Vector2(0.255, 0.80),
-      new THREE.Vector2(0.14, 0.84),
-      new THREE.Vector2(0.0, 0.845),
-    ];
-    const bodyGeo = new THREE.LatheGeometry(bodyPts, 36);
-    const bodyMat = new THREE.MeshStandardMaterial({
-      map: tex.bodyMap,
-      bumpMap: tex.knitBump,
-      bumpScale: 0.018,
-      roughness: 0.91,
-      metalness: 0.0,
-    });
-    this.bodyMesh = new THREE.Mesh(bodyGeo, bodyMat);
-    this.bodyMesh.castShadow = true;
-    this.bodyMesh.receiveShadow = true;
-    this.bodyMesh.userData.interactive = 'santa';
-    this.dollPivot.add(this.bodyMesh);
-
-    // Thick ribbed knitted bottom hem band
-    const hemGeo = new THREE.CylinderGeometry(0.348, 0.325, 0.11, 36, 1, true);
-    const hemMat = new THREE.MeshStandardMaterial({
-      color: 0xa41015,
-      bumpMap: tex.cuffBump,
-      bumpScale: 0.025,
-      roughness: 0.92,
-    });
-    const hemMesh = new THREE.Mesh(hemGeo, hemMat);
-    hemMesh.position.y = 0.072;
-    this.dollPivot.add(hemMesh);
-
-    // 2. WHITE RUFFLED TISSUE/RIBBON COLLAR (sculpted wavy outward-facing ruffle skirt!)
-    this.collarGroup = new THREE.Group();
-    this.collarGroup.position.set(0, 0.725, 0);
-    this.dollPivot.add(this.collarGroup);
-
-    const collarGeo = new THREE.CylinderGeometry(0.285, 0.405, 0.145, 56, 4, true);
-    const cPos = collarGeo.attributes.position;
-    for (let i = 0; i < cPos.count; i++) {
-      const x = cPos.getX(i);
-      const y = cPos.getY(i);
-      const z = cPos.getZ(i);
-      const ang = Math.atan2(z, x);
-      const bottomFactor = Math.max(0, (0.0725 - y) / 0.145); // 0 at top tucked under hat, 1 at flared bottom edge
-      // Extra lush ruffle flare on front-left just like the real photo
-      const frontLeftBoost = Math.max(0, Math.sin(ang + 0.55)) * 0.032;
-      const wave = Math.sin(ang * 11.0) * 0.026 * bottomFactor;
-      const rad = Math.hypot(x, z);
-      const newRad = rad + wave + frontLeftBoost * bottomFactor;
-      if (rad > 0.001) {
-        cPos.setX(i, (x / rad) * newRad);
-        cPos.setZ(i, (z / rad) * newRad);
+    this.worldPosition = new V();
+    const body = roundedKnit(
+      [
+        [0, 0, 0],
+        [0.295, 0.004, 0],
+        [0.32, 0.052, 0],
+        [0.336, 0.101, 0],
+        [0.361, 0.147, 0.07],
+        [0.37, 0.215, 0.18],
+        [0.369, 0.275, 0.28],
+        [0.364, 0.34, 0.39],
+        [0.356, 0.408, 0.5],
+        [0.35, 0.48, 0.61],
+        [0.34, 0.54, 0.72],
+        [0.32, 0.596, 0.82],
+        [0.286, 0.653, 0.9],
+        [0.231, 0.706, 0.99],
+        [0, 0.728, 1],
+      ],
+      64,
+      (a, y) => {
+        const shade =
+          0.96 -
+          0.42 * exp(-((y - 0.65) ** 2) * 137) -
+          0.44 * exp(-((a - (0.71 - y) * 1.92) ** 2) * 7.4) * THREE.MathUtils.smoothstep(y, 0.1, 0.22);
+        return [0.006 * sin(4 * a + 11 * y) + 0.004 * sin(9 * a - 16 * y), 0.004 * sin(2 * a) * y, shade];
       }
-      // Subtle scalloped vertical pleat hem
-      cPos.setY(i, y + Math.cos(ang * 11.0) * 0.018 * bottomFactor);
-    }
-    collarGeo.computeVertexNormals();
+    );
+    this.bodyMesh = mount(this.dollPivot, body, yarn(tex.bodyMap, tex.bodyBump, 0.0031));
+    const band = roundedKnit(
+      [
+        [0, 0],
+        [0.3, 0],
+        [0.335, 0.014],
+        [0.354, 0.055],
+        [0.367, 0.099],
+        [0.365, 0.12],
+        [0.335, 0.125],
+      ],
+      120,
+      (a, y) => [0.0037 * cos(40 * a), 0.004 * y * 9 * sin(5 * a), 0.83 + 0.15 * cos(40 * a)]
+    );
+    mount(this.dollPivot, band, yarn(tex.hatCuffMap, tex.knitBump, 0.0026, 0xb21429));
 
-    const collarMat = new THREE.MeshStandardMaterial({
-      color: 0xfbf7f0,
-      emissive: 0x3b312a,
-      emissiveIntensity: 0.28,
-      roughness: 0.85,
-      metalness: 0.0,
-      side: THREE.DoubleSide,
-    });
-    const collarMesh = new THREE.Mesh(collarGeo, collarMat);
-    collarMesh.userData.interactive = 'santa';
-    this.collarGroup.add(collarMesh);
-
-    // 3. RED-AND-WHITE KNITTED SCARF + TWO FLUFFY WHITE POMPOMS
+    this.collarGroup = new THREE.Group();
+    this.dollPivot.add(this.collarGroup);
+    collar(this.collarGroup, tex);
+    for (const panel of this.collarGroup.children) panel.geometry.translate(0, -0.774, 0);
+    this.collarGroup.position.y = 0.774;
     this.scarfAnchor = new THREE.Group();
-    this.scarfAnchor.position.set(0.02, 0.74, 0.26);
     this.dollPivot.add(this.scarfAnchor);
-
-    // Upper-right fluffy white pompom (tucked near right shoulder)
-    this.upperPompom = createFluffyPompom(0.138, tex.pompomBump);
-    this.upperPompom.position.set(0.26, -0.04, 0.04);
-    this.upperPompom.userData.interactive = 'santa';
+    const stripe = yarn(tex.scarfMap, tex.scarfBump, 0.0025);
+    mount(this.scarfAnchor, foldedScarf(true), stripe);
+    this.upperPompom = pompom(0.123, tex, 14);
+    this.upperPompom.position.set(0.346, 0.677, 0.25);
     this.scarfAnchor.add(this.upperPompom);
-
-    // Swinging diagonal scarf tail + bottom fluffy pompom
     this.scarfTailPivot = new THREE.Group();
-    this.scarfTailPivot.position.set(0.0, -0.02, 0.03);
     this.scarfAnchor.add(this.scarfTailPivot);
-
-    const scarfCurve = new THREE.CatmullRomCurve3([
-      new THREE.Vector3(-0.04, 0.0, 0.02),
-      new THREE.Vector3(0.08, -0.14, 0.105),
-      new THREE.Vector3(0.20, -0.32, 0.115),
-      new THREE.Vector3(0.29, -0.49, 0.085),
-    ]);
-    const scarfGeo = new THREE.TubeGeometry(scarfCurve, 26, 0.068, 12, false);
-    // Flatten slightly along Z so it feels like a folded knitted scarf
-    scarfGeo.scale(1.18, 1.0, 0.62);
-    const scarfMat = new THREE.MeshStandardMaterial({
-      map: tex.scarfMap,
-      bumpMap: tex.knitBump,
-      bumpScale: 0.02,
-      roughness: 0.92,
-    });
-    const scarfMesh = new THREE.Mesh(scarfGeo, scarfMat);
-    scarfMesh.castShadow = true;
-    scarfMesh.userData.interactive = 'santa';
-    this.scarfTailPivot.add(scarfMesh);
-
-    this.bottomPompom = createFluffyPompom(0.148, tex.pompomBump);
-    this.bottomPompom.position.set(0.32, -0.53, 0.065);
-    this.bottomPompom.userData.interactive = 'santa';
+    mount(this.scarfTailPivot, foldedScarf(false), stripe);
+    const tie = roundedKnit(
+      [
+        [0.045, -0.017],
+        [0.055, -0.015],
+        [0.052, -0.005],
+        [0.058, 0.004],
+        [0.054, 0.016],
+        [0.038, 0.018],
+      ],
+      22,
+      (a) => [0.003 * sin(9 * a), 0.001 * cos(a), 0.95]
+    );
+    const knot = mount(this.scarfTailPivot, tie, yarn(null, tex.knitBump, 0.001, 0xffead1), 0.337, 0.272, 0.253);
+    knot.rotation.z = 0.55;
+    this.bottomPompom = pompom(0.13, tex, 47);
+    this.bottomPompom.position.set(0.355, 0.169, 0.237);
     this.scarfTailPivot.add(this.bottomPompom);
 
-    // 4. HEAD & KNITTED CHRISTMAS BEANIE HAT PIVOT
     this.headPivot = new THREE.Group();
-    this.headPivot.position.set(0, 0.77, 0);
+    this.headPivot.position.y = 0.775;
     this.dollPivot.add(this.headPivot);
-
-    // 4a. Left & Right Candy Canes (behind hat like expressive ears!)
-    const candyLeftMat = new THREE.MeshStandardMaterial({
-      map: tex.rainbowCandyMap,
-      roughness: 0.16,
-      metalness: 0.06,
-    });
-    const candyRightMat = new THREE.MeshStandardMaterial({
-      map: tex.peppermintCandyMap,
-      roughness: 0.16,
-      metalness: 0.06,
-    });
-
-    this.candyLeftPivot = new THREE.Group();
-    this.candyLeftPivot.position.set(-0.07, 0.05, -0.09);
-    const cL = createCandyCaneGeometry(-1);
-    const candyLMesh = new THREE.Mesh(cL.tube, candyLeftMat);
-    candyLMesh.castShadow = true;
-    candyLMesh.userData.interactive = 'santa';
-    const candyLCap = new THREE.Mesh(new THREE.SphereGeometry(0.044, 12, 10), candyLeftMat);
-    candyLCap.position.copy(cL.endPt);
-    this.candyLeftPivot.add(candyLMesh, candyLCap);
-    this.candyLeftPivot.rotation.z = 0.24;
-    this.headPivot.add(this.candyLeftPivot);
-
-    this.candyRightPivot = new THREE.Group();
-    this.candyRightPivot.position.set(0.07, 0.05, -0.09);
-    const cR = createCandyCaneGeometry(1);
-    const candyRMesh = new THREE.Mesh(cR.tube, candyRightMat);
-    candyRMesh.castShadow = true;
-    candyRMesh.userData.interactive = 'santa';
-    const candyRCap = new THREE.Mesh(new THREE.SphereGeometry(0.044, 12, 10), candyRightMat);
-    candyRCap.position.copy(cR.endPt);
-    this.candyRightPivot.add(candyRMesh, candyRCap);
-    this.candyRightPivot.rotation.z = -0.14;
-    this.headPivot.add(this.candyRightPivot);
-
-    // 4b. Hat group (for patting squash-stretch independent of candies)
     this.hatGroup = new THREE.Group();
     this.headPivot.add(this.hatGroup);
+    this.candyLeftPivot = candy(this.hatGroup, -1, tex.rainbowCandyMap);
+    this.candyRightPivot = candy(this.hatGroup, 1, tex.peppermintCandyMap);
 
-    // Thin red knitted piping along bottom edge of white cuff
-    const pipingMesh = new THREE.Mesh(
-      new THREE.TorusGeometry(0.295, 0.022, 12, 36),
-      new THREE.MeshStandardMaterial({ color: 0xbf1218, roughness: 0.9, bumpMap: tex.knitBump, bumpScale: 0.01 })
+    const trim = roundedKnit(
+      [
+        [0, 0.01],
+        [0.267, 0.002],
+        [0.299, 0.002],
+        [0.314, 0.009],
+        [0.318, 0.021],
+        [0.311, 0.035],
+        [0.3, 0.04],
+      ],
+      80,
+      (a) => [0.001 * sin(32 * a), 0.003 * cos(5 * a) + 0.003 * sin(2 * a), 0.95]
     );
-    pipingMesh.rotation.x = Math.PI / 2;
-    pipingMesh.position.y = 0.015;
-    this.hatGroup.add(pipingMesh);
-
-    // Thick white ribbed knitted cuff
-    const cuffPts = [
-      new THREE.Vector2(0.292, 0.015),
-      new THREE.Vector2(0.326, 0.06),
-      new THREE.Vector2(0.332, 0.14),
-      new THREE.Vector2(0.320, 0.225),
-      new THREE.Vector2(0.285, 0.25),
-    ];
-    const cuffGeo = new THREE.LatheGeometry(cuffPts, 36);
-    const cuffMat = new THREE.MeshStandardMaterial({
-      map: tex.hatCuffMap,
-      bumpMap: tex.cuffBump,
-      bumpScale: 0.028,
-      roughness: 0.94,
-    });
-    const cuffMesh = new THREE.Mesh(cuffGeo, cuffMat);
-    cuffMesh.castShadow = true;
-    cuffMesh.receiveShadow = true;
-    cuffMesh.userData.interactive = 'santa';
-    this.hatGroup.add(cuffMesh);
-
-    // Red knitted snowflake-stitched dome
-    const domePts = [
-      new THREE.Vector2(0.29, 0.235),
-      new THREE.Vector2(0.275, 0.32),
-      new THREE.Vector2(0.22, 0.43),
-      new THREE.Vector2(0.125, 0.525),
-      new THREE.Vector2(0.045, 0.565),
-      new THREE.Vector2(0.0, 0.57),
-    ];
-    const domeGeo = new THREE.LatheGeometry(domePts, 34);
-    const domeMat = new THREE.MeshStandardMaterial({
-      map: tex.hatConeMap,
-      bumpMap: tex.knitBump,
-      bumpScale: 0.022,
-      roughness: 0.9,
-    });
-    const domeMesh = new THREE.Mesh(domeGeo, domeMat);
-    domeMesh.castShadow = true;
-    domeMesh.userData.interactive = 'santa';
-    this.hatGroup.add(domeMesh);
-
-    // Top fluffy white pompom with independent spring pivot (nested snugly over knit crown!)
+    mount(this.hatGroup, trim, yarn(null, tex.knitBump, 0.002, 0xc30a21));
+    const cuff = roundedKnit(
+      [
+        [0.284, 0.019, 0],
+        [0.314, 0.032, 0.015],
+        [0.328, 0.054, 0.088],
+        [0.332, 0.105, 0.305],
+        [0.332, 0.17, 0.62],
+        [0.326, 0.214, 0.86],
+        [0.314, 0.238, 0.98],
+        [0.29, 0.249, 1],
+        [0.242, 0.245, 1],
+      ],
+      120,
+      (a, y) => {
+        const rib = cos(20 * a + 0.18 * sin(17 * y + 4 * a));
+        return [
+          0.0093 * rib + 0.002 * sin(40 * a) + 0.003 * sin(a * 3),
+          0.005 * cos(5 * a) + 0.003 * sin(2 * a),
+          0.96 + 0.073 * rib,
+        ];
+      }
+    );
+    mount(this.hatGroup, cuff, yarn(tex.hatCuffMap, tex.cuffBump, 0.004));
+    const crown = roundedKnit(
+      [
+        [0.267, 0.209, 0],
+        [0.28, 0.24, 0.02],
+        [0.278, 0.287, 0.16],
+        [0.265, 0.326, 0.295],
+        [0.24, 0.375, 0.46],
+        [0.206, 0.424, 0.6],
+        [0.153, 0.482, 0.75],
+        [0.105, 0.519, 0.87],
+        [0.068, 0.542, 0.95],
+        [0.034, 0.552, 1],
+        [0, 0.555, 1],
+      ],
+      64,
+      (a, y, v) => [
+        0.0032 * cos(17 * a - y * 3) + 0.0055 * sin(9 * a + 2 * v),
+        0.004 * sin(a * 2) * (1 - v),
+        0.98 - 0.36 * exp(-v * 15) - 0.35 * v ** 4,
+        0.015 * v,
+      ]
+    );
+    mount(this.hatGroup, crown, yarn(tex.hatConeMap, tex.hatBump, 0.0036));
     this.topPompomPivot = new THREE.Group();
-    this.topPompomPivot.position.set(0, 0.54, 0);
-    this.topPompom = createFluffyPompom(0.152, tex.pompomBump);
-    this.topPompom.position.y = 0.095;
-    this.topPompom.userData.interactive = 'santa';
+    this.topPompomPivot.position.set(0.013, 0.533, 0);
+    this.topPompom = pompom(0.142, tex, 78);
+    this.topPompom.position.y = 0.115;
     this.topPompomPivot.add(this.topPompom);
     this.hatGroup.add(this.topPompomPivot);
-
-    // Tag all child meshes for easy raycasting
-    this.dollPivot.traverse((obj) => {
-      if (obj.isMesh) {
-        obj.userData.interactive = 'santa';
-      }
-    });
-  }
-
-  _buildGlowRing() {
-    // Subtle warm golden aura ring on the rug/snow beneath Santa to invite interaction
-    const ringGeo = new THREE.RingGeometry(0.62, 0.72, 48);
-    const ringMat = new THREE.MeshBasicMaterial({
-      color: 0xffd28a,
-      transparent: true,
-      opacity: 0.35,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-    });
-    this.glowRing = new THREE.Mesh(ringGeo, ringMat);
-    this.glowRing.rotation.x = -Math.PI / 2;
-    this.glowRing.position.y = 0.015;
-    this.root.add(this.glowRing);
   }
 
   triggerAction(actionName, duration = 2.8) {
@@ -395,25 +552,16 @@ export class HandmadeSanta3D {
   }
 
   emitBurst(kind = 'star', count = 8) {
-    const geo =
-      kind === 'heart'
-        ? new THREE.OctahedronGeometry(0.045, 0)
-        : new THREE.OctahedronGeometry(0.04, 0);
+    count = Math.min(count, 28 - this.particles.length);
     for (let i = 0; i < count; i++) {
-      const col =
-        kind === 'heart'
-          ? i % 2 === 0
-            ? 0xff8b94
-            : 0xffd1c1
-          : i % 2 === 0
-            ? 0xffe494
-            : 0xfff8e6;
+      const col = kind === 'heart' ? (i % 2 === 0 ? 0xff8b94 : 0xffd1c1) : i % 2 === 0 ? 0xffe494 : 0xfff8e6;
       const mat = new THREE.MeshBasicMaterial({
         color: col,
         transparent: true,
         opacity: 1,
       });
-      const m = new THREE.Mesh(geo, mat);
+      const m = new THREE.Mesh(this.sparkGeo, mat);
+      m.userData.interactive = 'santa';
       const ang = Math.random() * Math.PI * 2;
       const r = 0.15 + Math.random() * 0.28;
       m.position.set(Math.cos(ang) * r, 1.1 + Math.random() * 0.35, Math.sin(ang) * r);
@@ -442,7 +590,7 @@ export class HandmadeSanta3D {
     }
 
     // Gently turn toward visitor when they come close (within 7.5m)!
-    const myPos = new THREE.Vector3();
+    const myPos = this.worldPosition;
     this.root.getWorldPosition(myPos);
     const dx = viewerWorldPos.x - myPos.x;
     const dz = viewerWorldPos.z - myPos.z;
@@ -534,8 +682,10 @@ export class HandmadeSanta3D {
     const sxz = 1.0 / Math.sqrt(Math.max(0.75, sy));
     this.dollPivot.scale.set(sxz, sy, sxz);
 
-    this.headPivot.rotation.z = S.headTiltZ.x;
-    this.headPivot.rotation.x = S.headNodX.x;
+    this.headPivot.rotation.z = S.headTiltZ.x * 0.72;
+    this.headPivot.rotation.x = S.headNodX.x * 0.62;
+    this.scarfAnchor.rotation.y = -0.06 * S.scarfSwing.x;
+    this.collarGroup.rotation.set(this.headPivot.rotation.x * 0.58, 0, this.headPivot.rotation.z * 0.58);
 
     const hsy = 1.0 - S.headSquash.x;
     const hsxz = 1.0 + S.headSquash.x * 0.42;
@@ -544,17 +694,11 @@ export class HandmadeSanta3D {
     this.topPompomPivot.rotation.z = S.pompomX.x;
     this.topPompomPivot.rotation.x = S.pompomZ.x;
 
-    this.scarfTailPivot.rotation.z = S.scarfSwing.x;
-    this.scarfTailPivot.rotation.x = Math.abs(S.scarfSwing.x) * 0.35 + S.hop.x * 0.9;
-
-    this.candyLeftPivot.rotation.z = 0.24 + S.candyL.x;
-    this.candyRightPivot.rotation.z = -0.14 + S.candyR.x;
-
-    // Gentle pulsing welcome aura ring when player is near
-    const pulse = 0.55 + 0.45 * Math.sin(t * 2.6);
-    this.glowRing.material.opacity = (dist < 6.0 ? 0.32 : 0.14) * pulse;
-    const rs = 1.0 + 0.04 * Math.sin(t * 2.6);
-    this.glowRing.scale.set(rs, rs, 1);
+    // Swing around the body rather than through the chest.
+    this.scarfTailPivot.rotation.y = THREE.MathUtils.clamp(S.scarfSwing.x, -0.45, 0.45) * 0.42;
+    this.scarfTailPivot.rotation.x = -0.034 * abs(S.scarfSwing.x);
+    this.candyLeftPivot.rotation.z = 0.035 + 0.56 * S.candyL.x;
+    this.candyRightPivot.rotation.z = -0.025 + 0.54 * S.candyR.x;
 
     // Update floating 3D reaction particles
     for (let i = this.particles.length - 1; i >= 0; i--) {
@@ -562,7 +706,6 @@ export class HandmadeSanta3D {
       p.life += dt;
       if (p.life >= p.maxLife) {
         this.particleGroup.remove(p.mesh);
-        p.mesh.geometry.dispose();
         p.mesh.material.dispose();
         this.particles.splice(i, 1);
         continue;

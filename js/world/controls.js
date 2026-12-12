@@ -7,6 +7,9 @@
  */
 import * as THREE from '../../vendor/three.module.min.js';
 
+import { tourFrame, TOUR_SECONDS } from './cinema.js';
+import { landmarkPose } from './market-scene.js';
+
 function clamp(v, lo, hi) {
   return v < lo ? lo : v > hi ? hi : v;
 }
@@ -20,6 +23,12 @@ export class MarketWalkController {
     this.onStepSound = options.onStepSound || (() => {});
     this.onFirstInteract = options.onFirstInteract || (() => {});
 
+    this.onTourChange = options.onTourChange || (() => {});
+    this.onWalk = options.onWalk || (() => {});
+    this.tour = null;
+    this.lastFocus = 6;
+    this.heldView = 'plaza';
+    this.defaultFov = camera.fov;
     this.eyeHeight = 1.56;
     this.pos = new THREE.Vector3(0, this.eyeHeight, 9.2);
     this.yaw = 0;
@@ -38,8 +47,58 @@ export class MarketWalkController {
     this.raycaster = new THREE.Raycaster();
     this._drag = { active: false, pointerId: null, startX: 0, startY: 0, lastX: 0, lastY: 0, moved: 0 };
 
-    this.lookAtPoint(new THREE.Vector3(0.6, 1.5, 0.5), true);
+    this.selectView('plaza', 0);
     this._bindEvents();
+  }
+
+  selectView(key, duration = 0.9) {
+    this.stopTour();
+    const lm = landmarkPose(key, this.camera.aspect);
+    this.flyTo(lm.pos, lm.lookAt, duration, key === 'aerial');
+    this.heldView = key;
+    if (duration === 0) {
+      this.pos.copy(lm.pos);
+      this.lookAtPoint(lm.lookAt, true);
+      this.flyAnim = null;
+    }
+  }
+
+  startTour() {
+    this.keys.clear();
+    this.joyVec.x = this.joyVec.y = 0;
+    this.heldView = null;
+    this.walkTarget = this.flyAnim = null;
+    this.tour = { elapsed: 0 };
+    this.onTourChange(true);
+    this._projectTour(0);
+  }
+
+  _projectTour(dt) {
+    const t = (this.tour.elapsed = Math.min(TOUR_SECONDS, this.tour.elapsed + dt));
+    const frame = tourFrame(t, this.camera.aspect);
+    this.pos.copy(frame.pos);
+    this.lastFocus = frame.focus;
+    this.camera.fov = frame.fov;
+    this.camera.updateProjectionMatrix();
+    this.lookAtPoint(frame.target, true);
+    if (t >= TOUR_SECONDS) this.stopTour(true);
+  }
+
+  stopTour(finished = false) {
+    if (!this.tour) return false;
+    this.tour = null;
+    // Preserve the exact lens, yaw, pitch and altitude until the next step.
+    this.isAerial = true;
+    this.onTourChange(false, finished);
+    return true;
+  }
+
+  resumeWalking() {
+    this.stopTour();
+    this.flyAnim = null;
+    if (this.heldView || this.isAerial) this.onWalk();
+    this.isAerial = false;
+    this.heldView = null;
   }
 
   lookAtPoint(target, immediate = false) {
@@ -57,6 +116,7 @@ export class MarketWalkController {
 
   flyTo(destPos, lookAtTarget, duration = 0.85, isAerial = false) {
     this.walkTarget = null;
+    this.heldView = null;
     this.isAerial = isAerial;
     const dir = new THREE.Vector3().subVectors(lookAtTarget, destPos).normalize();
     const toYaw = Math.atan2(-dir.x, -dir.z);
@@ -67,7 +127,21 @@ export class MarketWalkController {
     while (dy > Math.PI) dy -= Math.PI * 2;
     while (dy < -Math.PI) dy += Math.PI * 2;
 
+    // Fly around the crown when a shortcut would pass through its trunk.
+    const dx = destPos.x - this.pos.x;
+    const dz = destPos.z - this.pos.z;
+    const closest = clamp(-(this.pos.x * dx + this.pos.z * dz) / (dx * dx + dz * dz || 1), 0, 1);
+    const minRadius = Math.hypot(this.pos.x + closest * dx, this.pos.z + closest * dz);
+    const bend = minRadius < 2.44;
+    const start = Math.atan2(this.pos.x, this.pos.z);
+    const delta = Math.atan2(destPos.x, destPos.z) - start;
+    const angle = Math.atan2(Math.sin(delta), Math.cos(delta));
     this.flyAnim = {
+      bend,
+      start,
+      angle,
+      fromRadius: Math.hypot(this.pos.x, this.pos.z),
+      toRadius: Math.hypot(destPos.x, destPos.z),
       fromPos: this.pos.clone(),
       toPos: destPos.clone(),
       fromYaw: this.yaw,
@@ -75,7 +149,7 @@ export class MarketWalkController {
       fromPitch: this.pitch,
       toPitch,
       t: 0,
-      dur: duration,
+      dur: bend ? Math.max(1.32, duration) : duration,
     };
   }
 
@@ -84,20 +158,19 @@ export class MarketWalkController {
     this.joyVec.y = clamp(ny, -1, 1);
     if (Math.hypot(nx, ny) > 0.12) {
       this.walkTarget = null;
-      this.flyAnim = null;
-      this.isAerial = false;
+      this.resumeWalking();
     }
   }
 
   _bindEvents() {
     window.addEventListener('keydown', (e) => {
       if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
+      if (this.stopTour() && (e.key === ' ' || e.key === 'Enter')) e.preventDefault();
       const k = e.key.toLowerCase();
       if (['w', 'a', 's', 'd', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright'].includes(k)) {
         this.keys.add(k);
         this.walkTarget = null;
-        this.flyAnim = null;
-        this.isAerial = false;
+        this.resumeWalking();
         this.onFirstInteract();
       }
     });
@@ -109,6 +182,7 @@ export class MarketWalkController {
     this.dom.addEventListener('pointerdown', (e) => {
       if (this._drag.active) return;
       this.onFirstInteract();
+      this._drag.interrupted = this.stopTour();
       this._drag.active = true;
       this._drag.pointerId = e.pointerId;
       this._drag.startX = e.clientX;
@@ -128,7 +202,12 @@ export class MarketWalkController {
       this._drag.moved += Math.hypot(dx, dy);
 
       if (this._drag.moved > 4) {
-        this.flyAnim = null;
+        if (this.flyAnim) {
+          this.flyAnim = null;
+          this.heldView = null;
+          this.isAerial = true;
+          this.onWalk();
+        }
         const sens = e.pointerType === 'touch' ? 0.0046 : 0.0034;
         this.targetYaw += dx * sens;
         this.targetPitch = clamp(this.targetPitch + dy * sens, -0.88, 0.58);
@@ -140,12 +219,17 @@ export class MarketWalkController {
       const wasTap = this._drag.moved < 9;
       this._drag.active = false;
       this._drag.pointerId = null;
-      if (wasTap) {
+      if (wasTap && !this._drag.interrupted && e.type === 'pointerup') {
         this._handleTap(e.clientX, e.clientY);
       }
     };
     this.dom.addEventListener('pointerup', endPointer);
     this.dom.addEventListener('pointercancel', endPointer);
+    window.addEventListener('blur', () => {
+      this.keys.clear();
+      this._drag.active = false;
+      this.setJoystickVector(0, 0);
+    });
   }
 
   _handleTap(clientX, clientY) {
@@ -171,8 +255,7 @@ export class MarketWalkController {
       if (hit.object === this.market.groundMesh) {
         const pt = hit.point;
         if (Math.hypot(pt.x, pt.z) < 10.6) {
-          this.flyAnim = null;
-          this.isAerial = false;
+          this.resumeWalking();
           this.walkTarget = new THREE.Vector3(pt.x, this.eyeHeight, pt.z);
           this.market.showWalkMarker(pt.x, pt.z);
         }
@@ -211,17 +294,32 @@ export class MarketWalkController {
 
   _applyCamera(bobY = 0) {
     this.camera.position.set(this.pos.x, this.pos.y + bobY, this.pos.z);
-    const euler = new THREE.Euler(this.pitch, this.yaw, 0, 'YXZ');
-    this.camera.quaternion.setFromEuler(euler);
+    this.camera.rotation.set(this.pitch, this.yaw, 0, 'YXZ');
   }
 
-  update(dt) {
+  update(dt, elapsed = dt) {
+    if (this.tour) {
+      this._projectTour(elapsed);
+      return;
+    }
+    if (Math.abs(this.camera.fov - this.defaultFov) > 0.01) {
+      this.camera.fov = THREE.MathUtils.damp(this.camera.fov, this.defaultFov, 3.9, dt);
+      this.camera.updateProjectionMatrix();
+    }
     // 1. Landmark Fly-To animation
     if (this.flyAnim) {
       const f = this.flyAnim;
       f.t = Math.min(1, f.t + dt / f.dur);
       const ease = f.t < 0.5 ? 4 * f.t * f.t * f.t : 1 - Math.pow(-2 * f.t + 2, 3) / 2;
       this.pos.lerpVectors(f.fromPos, f.toPos, ease);
+      if (f.bend) {
+        const angle = f.start + f.angle * ease;
+        const radius = THREE.MathUtils.lerp(f.fromRadius, f.toRadius, ease);
+        // Approach the central promenade on the longest transfers.
+        const arc = THREE.MathUtils.lerp(radius, 3.05, Math.sin(Math.PI * ease) ** 2);
+        this.pos.x = Math.sin(angle) * arc;
+        this.pos.z = Math.cos(angle) * arc;
+      }
       this.yaw = f.fromYaw + (f.toYaw - f.fromYaw) * ease;
       this.pitch = f.fromPitch + (f.toPitch - f.fromPitch) * ease;
       this.targetYaw = this.yaw;
@@ -279,14 +377,18 @@ export class MarketWalkController {
     }
 
     // Gently settle back to normal walking eyeHeight if exiting aerial view
-    if (!this.isAerial) {
-      this.pos.y += (this.eyeHeight - this.pos.y) * Math.min(1, dt * 6);
+    if (!this.isAerial && !this.heldView) {
+      const height = this.eyeHeight + this.market.heightAt(nx, nz);
+      this.pos.y += clamp((height - this.pos.y) * dt * 6, -dt * 3.45, dt * 1.89);
     }
 
     if (speed > 0.05) {
       const [rx, rz] = this._resolveCollisions(nx, nz);
-      this.pos.x = rx;
-      this.pos.z = rz;
+      const jump = Math.hypot(rx - this.pos.x, rz - this.pos.z);
+      const k = jump > dt * 4 ? (dt * 4) / jump : 1;
+      this.pos.x += (rx - this.pos.x) * k;
+      this.pos.z += (rz - this.pos.z) * k;
+      if (jump < dt * 0.045) this.walkTarget = null;
       this.bobPhase += dt * 8.6;
       this.stepAccum += dt;
       if (this.stepAccum > 0.44) {

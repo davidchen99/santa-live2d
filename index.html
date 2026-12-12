@@ -1,117 +1,185 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="zh-CN">
-<head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>圣诞老人 · 3D 手作圣诞集市互动世界</title>
-  <link rel="stylesheet" href="css/world.css" />
-</head>
-<body>
-  <div class="world-loading" id="world-loading">
-    <div class="load-ring"></div>
-    <div style="font-size:13.5px; color:rgba(253,238,220,0.82); letter-spacing:0.04em;">正在点亮 3D 手作圣诞集市与针织圣诞老人…</div>
-  </div>
-
-  <canvas id="world-canvas"></canvas>
-
-  <!-- Top HUD -->
-  <header class="hud-top">
-    <div class="hud-left-col">
-      <div class="title-badge">
-        <span class="title-dot"></span>
-        <span class="title-main">手作圣诞集市 · 3D 漫游</span>
-        <span class="title-sub">针织圣诞老人互动世界</span>
-      </div>
-      <div class="pocket-bar">
-        <span>🍬 糖果 <strong id="candy-count">0</strong></span>
-        <span>🎁 祝福礼盒 <strong id="gift-count">0</strong></span>
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
+    />
+    <title>圣诞老人 · 3D 手作圣诞集市互动世界</title>
+    <link rel="icon" type="image/svg+xml" href="css/snowflake.svg" />
+    <link rel="stylesheet" href="css/world.css" />
+  </head>
+  <body>
+    <div class="world-loading" id="world-loading">
+      <div class="load-ring"></div>
+      <div style="font-size: 13.5px; color: rgba(253, 238, 220, 0.82); letter-spacing: 0.04em">
+        正在点亮 3D 手作圣诞集市与针织圣诞老人…
       </div>
     </div>
 
-    <div class="hud-right-tools">
-      <button class="tool-btn" id="music-btn" title="开启或关闭圣诞八音盒">🔇 八音盒 关</button>
-      <button class="tool-btn active" id="snow-btn" title="切换飘雪">❄️ 飘雪</button>
-      <button class="tool-btn" id="photo-btn" title="拍一张圣诞明信片留念">📷 拍照</button>
-      <a class="tool-btn live2d-link" href="live2d.html" title="切换到 5 图层实拍 Live2D 特写展台">✨ Live2D 特写</a>
+    <canvas id="world-canvas"></canvas>
+
+    <!-- Top HUD -->
+    <header class="hud-top">
+      <div class="hud-left-col">
+        <div class="title-badge">
+          <svg
+            class="snow-seal"
+            width="27"
+            height="27"
+            viewBox="0 0 32 32"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.5"
+            stroke-linecap="round"
+            aria-hidden="true"
+          >
+            <path id="flake" d="M16 2v28M12 5l4 4 4-4M12 27l4-4 4 4" />
+            <use href="#flake" transform="rotate(60 16 16)" />
+            <use href="#flake" transform="rotate(120 16 16)" />
+          </svg>
+          <span class="title-main">手作圣诞集市</span>
+          <span class="title-sub">雪夜漫游</span>
+        </div>
+        <div class="pocket-bar">
+          <span>🍬 糖果 <strong id="candy-count">0</strong></span>
+          <span>🎁 祝福礼盒 <strong id="gift-count">0</strong></span>
+        </div>
+      </div>
+
+      <div class="hud-right-tools">
+        <button
+          class="tool-btn film-btn"
+          id="tour-btn"
+          aria-pressed="false"
+          title="播放 60 秒电影巡游，点击画面或按键返回"
+        >
+          🎬 电影巡游
+        </button>
+        <button class="tool-btn" id="music-btn" title="开启或关闭圣诞八音盒">♫ 八音盒</button>
+        <button class="tool-btn active" id="snow-btn" title="切换飘雪">❄ 飘雪</button>
+        <button class="tool-btn" id="photo-btn" title="拍一张圣诞明信片留念">
+          <svg
+            width="15"
+            height="15"
+            viewBox="0 0 20 20"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.6"
+            aria-hidden="true"
+          >
+            <path d="M2 6h4l2-3h4l2 3h4v11H2z" />
+            <circle cx="10" cy="11" r="3.3" /></svg
+          >拍照
+        </button>
+        <a class="tool-btn live2d-link" href="live2d.html" title="切换到 5 图层实拍 Live2D 特写展台"
+          >Live2D 特写 ↗</a
+        >
+      </div>
+    </header>
+
+    <!-- Toast Feedback -->
+    <div class="world-toast" id="world-toast" role="status"></div>
+    <div class="tour-time" aria-hidden="true"><div id="tour-progress"></div></div>
+
+    <!-- Proximity Contextual Interaction Bar -->
+    <div class="interact-bar" id="interact-bar">
+      <div class="santa-actions-row" id="santa-quick-actions" style="display: none">
+        <button class="act-pill" data-santa-act="pat">
+          <span class="full">✋ 摸头蹭蹭</span><span class="mini">摸头</span>
+        </button>
+        <button class="act-pill" data-santa-act="wave">
+          <span class="full">🍬 摇糖果</span><span class="mini">摇糖果</span>
+        </button>
+        <button class="act-pill" data-santa-act="shy">
+          <span class="full">😳 害羞卖萌</span><span class="mini">害羞</span>
+        </button>
+        <button class="act-pill primary" data-santa-act="gift">
+          <span class="full">🎁 拆祝福礼盒</span><span class="mini">拆礼盒</span>
+        </button>
+        <a class="act-pill" href="live2d.html"
+          ><span class="full">✨ 原画 Live2D 特写</span><span class="mini">Live2D ↗</span></a
+        >
+      </div>
+      <button class="hotspot-cta" id="hotspot-action-btn" style="display: none"></button>
     </div>
-  </header>
 
-  <!-- Toast Feedback -->
-  <div class="world-toast" id="world-toast"></div>
-
-  <!-- Proximity Contextual Interaction Bar -->
-  <div class="interact-bar" id="interact-bar">
-    <div class="santa-actions-row" id="santa-quick-actions" style="display:none;">
-      <button class="act-pill" data-santa-act="pat">✋ 摸头蹭蹭</button>
-      <button class="act-pill" data-santa-act="wave">🍬 摇糖果</button>
-      <button class="act-pill" data-santa-act="shy">😳 害羞卖萌</button>
-      <button class="act-pill primary" data-santa-act="gift">🎁 拆祝福礼盒</button>
-      <a class="act-pill" href="live2d.html">✨ 原画 Live2D 特写</a>
+    <!-- Mobile Virtual Joystick -->
+    <div class="joystick-zone" id="joystick-zone" aria-label="移动摇杆">
+      <div class="joystick-knob" id="joystick-knob"></div>
     </div>
-    <button class="hotspot-cta" id="hotspot-action-btn" style="display:none;"></button>
-  </div>
 
-  <!-- Mobile Virtual Joystick -->
-  <div class="joystick-zone" id="joystick-zone" aria-label="移动摇杆">
-    <div class="joystick-knob" id="joystick-knob"></div>
-  </div>
+    <!-- Bottom Landmark Quick Teleport Bar -->
+    <nav class="bottom-nav-wrap" aria-label="集市地标导航">
+      <div class="landmark-dock">
+        <button class="landmark-btn active" data-landmark="plaza">
+          <span class="full">广场全景</span><span class="mini">广场</span>
+        </button>
+        <button class="landmark-btn" data-landmark="santa">
+          <span class="full">🎅 圣诞老人</span><span class="mini">圣诞老人</span>
+        </button>
+        <button class="landmark-btn" data-landmark="tree">
+          <span class="full">🎄 圣诞树</span><span class="mini">圣诞树</span>
+        </button>
+        <button class="landmark-btn" data-landmark="stall">
+          <span class="full">🍬 糖果热饮摊</span><span class="mini">热饮摊</span>
+        </button>
+        <button class="landmark-btn" data-landmark="cottage">
+          <span class="full">🔥 暖炉小屋</span><span class="mini">小屋</span>
+        </button>
+        <button class="landmark-btn" data-landmark="wishboard">
+          <span class="full">🪵 心愿木牌</span><span class="mini">心愿墙</span>
+        </button>
+        <button class="landmark-btn" data-landmark="aerial">
+          <span class="full">✨ 高空俯瞰</span><span class="mini">俯瞰</span>
+        </button>
+      </div>
+      <div class="controls-hint">WASD / 方向键漫步　·　拖拽环顾　·　点雪地行走　·　点场景互动</div>
+    </nav>
 
-  <!-- Bottom Landmark Quick Teleport Bar -->
-  <nav class="bottom-nav-wrap" aria-label="集市地标导航">
-    <div class="landmark-dock">
-      <button class="landmark-btn active" data-landmark="plaza">广场全景</button>
-      <button class="landmark-btn" data-landmark="santa">🎅 圣诞老人</button>
-      <button class="landmark-btn" data-landmark="tree">🎄 圣诞树</button>
-      <button class="landmark-btn" data-landmark="stall">🍬 糖果热饮摊</button>
-      <button class="landmark-btn" data-landmark="cottage">🔥 暖炉小屋</button>
-      <button class="landmark-btn" data-landmark="wishboard">🪵 心愿木牌</button>
-      <button class="landmark-btn" data-landmark="aerial">✨ 高空俯瞰</button>
-    </div>
-    <div class="controls-hint">WASD / 方向键漫步 · 鼠标拖拽环顾 · 点击雪地直接走过去 · 点击圣诞老人与摊位触发互动</div>
-  </nav>
-
-  <!-- Santa Gift Blessing Modal -->
-  <div class="modal-backdrop" id="gift-modal">
-    <div class="modal-card">
-      <div class="modal-badge" id="gift-tag">圣诞老人送你的礼盒</div>
-      <div style="font-size:42px; line-height:1;">🎁</div>
-      <div class="modal-title" id="gift-title">暖绒平安礼盒</div>
-      <div class="modal-body" id="gift-body"></div>
-      <div class="modal-actions">
-        <button class="modal-btn" id="gift-another-btn">再拆一个</button>
-        <button class="modal-btn primary" id="gift-close-btn">收下祝福</button>
+    <!-- Santa Gift Blessing Modal -->
+    <div class="modal-backdrop" id="gift-modal">
+      <div class="modal-card">
+        <div class="modal-badge" id="gift-tag">圣诞老人送你的礼盒</div>
+        <div style="font-size: 42px; line-height: 1">🎁</div>
+        <div class="modal-title" id="gift-title">暖绒平安礼盒</div>
+        <div class="modal-body" id="gift-body"></div>
+        <div class="modal-actions">
+          <button class="modal-btn" id="gift-another-btn">再拆一个</button>
+          <button class="modal-btn primary" id="gift-close-btn">收下祝福</button>
+        </div>
       </div>
     </div>
-  </div>
 
-  <!-- Wish Board Modal -->
-  <div class="modal-backdrop" id="wish-modal">
-    <div class="modal-card">
-      <div class="modal-badge">🪵 圣诞心愿墙</div>
-      <div class="modal-title">挂上你的冬日心愿牌</div>
-      <input class="modal-input" id="wish-input" maxlength="28" placeholder="写下你的圣诞愿望（最多 28 字）…" />
-      <input class="modal-input" id="wish-author" maxlength="8" placeholder="署名（可选，默认：冬日旅人）" />
-      <div class="modal-actions">
-        <button class="modal-btn" id="wish-cancel-btn">取消</button>
-        <button class="modal-btn primary" id="wish-submit-btn">挂上木牌 ✨</button>
+    <!-- Wish Board Modal -->
+    <div class="modal-backdrop" id="wish-modal">
+      <div class="modal-card">
+        <div class="modal-badge">🪵 圣诞心愿墙</div>
+        <div class="modal-title">挂上你的冬日心愿牌</div>
+        <input class="modal-input" id="wish-input" maxlength="28" placeholder="写下你的圣诞愿望（最多 28 字）…" />
+        <input class="modal-input" id="wish-author" maxlength="8" placeholder="署名（可选，默认：冬日旅人）" />
+        <div class="modal-actions">
+          <button class="modal-btn" id="wish-cancel-btn">取消</button>
+          <button class="modal-btn primary" id="wish-submit-btn">挂上木牌 ✨</button>
+        </div>
       </div>
     </div>
-  </div>
 
-  <!-- Polaroid Postcard Snapshot Modal -->
-  <div class="modal-backdrop" id="photo-modal">
-    <div class="modal-card photo-card">
-      <div class="modal-badge">📷 圣诞集市明信片</div>
-      <img class="photo-preview-img" id="photo-preview-img" alt="圣诞集市留念明信片" />
-      <div class="modal-actions">
-        <button class="modal-btn" id="photo-close-btn">继续逛逛</button>
-        <a class="modal-btn primary" id="photo-download-link" download="santa-market-2026.png">保存明信片 ⬇</a>
+    <!-- Polaroid Postcard Snapshot Modal -->
+    <div class="modal-backdrop" id="photo-modal">
+      <div class="modal-card photo-card">
+        <div class="modal-badge">📷 圣诞集市明信片</div>
+        <img class="photo-preview-img" id="photo-preview-img" alt="圣诞集市留念明信片" />
+        <div class="modal-actions">
+          <button class="modal-btn" id="photo-close-btn">继续逛逛</button>
+          <a class="modal-btn primary" id="photo-download-link" download="santa-market-2026.png">保存明信片 ⬇</a>
+        </div>
       </div>
     </div>
-  </div>
 
-  <!-- Optional inline fallback textures for file:// compatibility -->
-  <script src="js/layers-bundle.js"></script>
-  <script type="module" src="js/world/main.js"></script>
-</body>
+    <!-- Optional inline fallback textures for file:// compatibility -->
+    <script src="js/layers-bundle.js"></script>
+    <script type="module" src="js/world/main.js"></script>
+  </body>
 </html>
